@@ -71,6 +71,8 @@ public class NekoSettingsActivity extends BaseNekoSettingsActivity {
 
     private int generalRow;
     private int translatorRow;
+    private int kvartaRow;
+    private String kvartaExportFormat;
     private int chatRow;
     private int passcodeRow;
     private int experimentRow;
@@ -91,6 +93,7 @@ public class NekoSettingsActivity extends BaseNekoSettingsActivity {
 
         generalRow = addRow();
         translatorRow = addRow();
+        kvartaRow = addRow();
         chatRow = addRow();
         if (!PasscodeHelper.isSettingsHidden()) {
             passcodeRow = addRow();
@@ -341,6 +344,8 @@ public class NekoSettingsActivity extends BaseNekoSettingsActivity {
             presentFragment(new NekoExperimentalSettingsActivity());
         } else if (position == translatorRow) {
             presentFragment(new NekoTranslatorSettingsActivity());
+        } else if (position == kvartaRow) {
+            tw.nekomimi.nekogram.kvarta.KvartaResearch.open(getParentActivity(), this::openKvartaExport);
         } else if (position == aboutRow) {
             presentFragment(new NekoAboutActivity());
         } else if (position == importSettingsRow) {
@@ -398,6 +403,8 @@ public class NekoSettingsActivity extends BaseNekoSettingsActivity {
                         textCell.setTextAndIcon(getString(R.string.General), R.drawable.msg_theme, true);
                     } else if (position == translatorRow) {
                         textCell.setTextAndIcon(getString(R.string.TranslatorSettings), R.drawable.ic_translate, true);
+                    } else if (position == kvartaRow) {
+                        textCell.setTextAndIcon("KVARTA Research", R.drawable.magic_stick_solar, true);
                     } else if (position == passcodeRow) {
                         textCell.setTextAndIcon(getString(R.string.PasscodeNeko), R.drawable.msg_permissions, true);
                     } else if (position == experimentRow) {
@@ -423,7 +430,7 @@ public class NekoSettingsActivity extends BaseNekoSettingsActivity {
         public int getItemViewType(int position) {
             if (position == categoriesEndRow || position == nSettingsEndRow) {
                 return TYPE_SHADOW;
-            } else if (position == chatRow || position == generalRow || position == passcodeRow || position == experimentRow || position == translatorRow ||
+            } else if (position == chatRow || position == generalRow || position == passcodeRow || position == experimentRow || position == translatorRow || position == kvartaRow ||
                     position == importSettingsRow || position == exportSettingsRow || position == resetSettingsRow || position == appRestartRow ||
                     position == aboutRow) {
                 return TYPE_TEXT;
@@ -472,8 +479,35 @@ public class NekoSettingsActivity extends BaseNekoSettingsActivity {
         }
     }
 
+    private void openKvartaExport(String format) {
+        kvartaExportFormat = format;
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType(format.equals("json") ? "application/json" : format.equals("csv") ? "text/csv" : "text/markdown");
+        intent.putExtra(Intent.EXTRA_TITLE, "KVARTA-Research-Inbox." + format);
+        try {
+            startActivityForResult(intent, 9137);
+        } catch (Exception e) {
+            AlertUtil.showSimpleAlert(getParentActivity(), e);
+        }
+    }
+
     @Override
     public void onActivityResultFragment(int requestCode, int resultCode, Intent data) {
+        if (requestCode == 9137) {
+            String format = kvartaExportFormat;
+            kvartaExportFormat = null;
+            if (resultCode == Activity.RESULT_OK && data != null && data.getData() != null && format != null && getParentActivity() != null) {
+                try (OutputStream out = getParentActivity().getContentResolver().openOutputStream(data.getData(), "wt")) {
+                    if (out == null) throw new java.io.IOException("Cannot open export");
+                    out.write(tw.nekomimi.nekogram.kvarta.KvartaResearch.exportText(getParentActivity(), format).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    android.widget.Toast.makeText(getParentActivity(), "KVARTA export saved", android.widget.Toast.LENGTH_SHORT).show();
+                } catch (Exception e) {
+                    AlertUtil.showSimpleAlert(getParentActivity(), e);
+                }
+            }
+            return;
+        }
         if (requestCode == 21 && resultCode == Activity.RESULT_OK && data != null) {
             Uri uri = data.getData();
             if (uri != null) {

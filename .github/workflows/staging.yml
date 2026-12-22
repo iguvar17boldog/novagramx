@@ -3,7 +3,7 @@ name: Staging build
 on:
   push:
     branches:
-      - dev
+      - kvarta/research-r0.1
     paths-ignore:
       - '**.md'
       - '.github/**'
@@ -99,27 +99,22 @@ jobs:
           echo "org.gradle.configuration-cache.problems=warn" >> gradle.properties
           cat gradle.properties
 
-      - name: Generate temporary keystore
+      - name: Restore KVARTA signing key
+        env:
+          KEY_B64: ${{ secrets.KVARTA_KEYSTORE_B64 }}
+          KEY_PASS: ${{ secrets.KVARTA_KEYSTORE_PASS }}
         run: |
-          rm -f TMessagesProj/release.keystore
-          keytool -genkeypair -v \
-            -storetype PKCS12 \
-            -keystore TMessagesProj/release.keystore \
-            -alias novagramx \
-            -keyalg RSA \
-            -keysize 2048 \
-            -validity 10000 \
-            -storepass novagramx123 \
-            -keypass novagramx123 \
-            -dname "CN=NovagramX, OU=Dev, O=NovagramX, L=Unknown, ST=Unknown, C=US"
-          echo "KEYSTORE_PASS=novagramx123" >> $GITHUB_ENV
-          echo "ALIAS_NAME=novagramx" >> $GITHUB_ENV
-          echo "ALIAS_PASS=novagramx123" >> $GITHUB_ENV
+          test -n "$KEY_B64" && test -n "$KEY_PASS"
+          printf '%s' "$KEY_B64" | base64 --decode > TMessagesProj/release.keystore
+          chmod 600 TMessagesProj/release.keystore
+          echo "KEYSTORE_PASS=$KEY_PASS" >> "$GITHUB_ENV"
+          echo "ALIAS_NAME=novagramx" >> "$GITHUB_ENV"
+          echo "ALIAS_PASS=$KEY_PASS" >> "$GITHUB_ENV"
 
       - name: Staging Build
         id: staging_build_step
         env:
-          COMMIT_ID: ${{ github.event.head_commit.id }}
+          COMMIT_ID: ${{ github.sha }}
         run: |
           export BUILD_TIMESTAMP=$(date +%s)
           echo "build_timestamp=$BUILD_TIMESTAMP" >> "$GITHUB_OUTPUT"

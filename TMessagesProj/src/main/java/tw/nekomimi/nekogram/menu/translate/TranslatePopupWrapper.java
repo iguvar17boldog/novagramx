@@ -30,6 +30,16 @@ public class TranslatePopupWrapper {
             ActionBarMenuItem.addColoredGap(windowLayout, resourcesProvider);
         }
 
+        var kvartaItem = ActionBarMenuItem.addItem(windowLayout, R.drawable.magic_stick_solar, "KVARTA Research", false, resourcesProvider);
+        kvartaItem.setOnClickListener(view -> {
+            if (fragment.scrimPopupWindow != null) {
+                fragment.scrimPopupWindow.dismiss();
+                fragment.scrimPopupWindow = null;
+                fragment.scrimPopupWindowItems = null;
+            }
+            tw.nekomimi.nekogram.kvarta.KvartaResearch.fromChat(fragment);
+        });
+
         for (var id : TranslateItem.ITEM_IDS) {
             if (id == TranslateItem.ID_TRANSLATE_LLM) {
                 if (LlmConfig.isLLMTranslatorAvailable() && !LlmConfig.llmIsDefaultProvider()) {
