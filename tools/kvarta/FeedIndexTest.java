@@ -78,6 +78,13 @@ public class FeedIndexTest {
         List<FeedIndex.Post> prioritized = new ArrayList<>(Arrays.asList(p(1,1,30,"a"),p(2,1,20,"b"),p(2,2,25,"c")));
         prioritized.sort(FeedIndex.priorityOrder(Collections.singleton(2L)));
         check(prioritized.get(0).id==2 && prioritized.get(0).channelId==2 && prioritized.get(2).channelId==1, "priority group chronological");
-        System.out.println("KVARTA FeedIndex: R0.7 assertions passed");
+        check(FeedIndex.isAdvertisement(p(1,1,1,"Купуйте новинку #РЕКЛАМА")), "explicit Ukrainian ad hashtag");
+        check(FeedIndex.isAdvertisement(p(1,1,1,"Реклама: новий продукт")), "explicit advertising header");
+        check(FeedIndex.isAdvertisement(p(1,1,1,"News\nНа правах реклами")), "explicit advertising footer");
+        check(FeedIndex.isAdvertisement(p(1,1,1,"Paid promotion — offer")), "English advertising label");
+        check(!FeedIndex.isAdvertisement(p(1,1,1,"Реклама в економіці: аналіз ринку")), "ordinary news discussion stays");
+        check(!FeedIndex.isAdvertisement(p(1,1,1,"#advertisingindustry #admin")), "longer words not matched");
+        check(!FeedIndex.isAdvertisement(new FeedIndex.Post(1,1,1,"Protected","#реклама",true)), "protected ads not analyzed");
+        System.out.println("KVARTA FeedIndex: R0.7.1 assertions passed");
     }
 }

@@ -60,6 +60,16 @@ public final class FeedIndex {
         for (String term : terms) if (!term.isEmpty() && text.contains(term)) return true;
         return false;
     }
+    // Conservative explicit advertising labels, not generic words such as "купити".
+    private static final java.util.regex.Pattern AD_TAG = java.util.regex.Pattern.compile(
+            "(?<![\\p{L}\\p{N}_])#(?:реклама|ad|advertisement|sponsored|werbung)(?![\\p{L}\\p{N}_])",
+            java.util.regex.Pattern.CASE_INSENSITIVE | java.util.regex.Pattern.UNICODE_CASE);
+    private static final java.util.regex.Pattern AD_LABEL = java.util.regex.Pattern.compile(
+            "(?m)^[\\t\\p{Zs}]*(?:реклама|на правах реклами|рекламна інтеграція|advertisement|sponsored|paid promotion|werbung)[\\t\\p{Zs}]*(?:[:：—–-]|$)",
+            java.util.regex.Pattern.CASE_INSENSITIVE | java.util.regex.Pattern.UNICODE_CASE);
+    public static boolean isAdvertisement(Post p) {
+        return !p.protectedContent && (AD_TAG.matcher(p.text).find() || AD_LABEL.matcher(p.text).find());
+    }
     public static Comparator<Post> priorityOrder(Set<Long> priority) {
         return Comparator.comparingInt((Post p) -> priority.contains(p.channelId) ? 0 : 1).thenComparing(ORDER);
     }
