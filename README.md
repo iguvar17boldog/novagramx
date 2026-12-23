@@ -8,8 +8,8 @@ Built on Nekogram and AyuGram. The main additions are native LLM support, voice 
 
 ## Download
 
-- [GitHub Actions](https://github.com/ferelking242/novagramx/actions/workflows/staging.yml) — CI builds (arm64-v8a, auto-built on every push to `dev`)
-- [GitHub Releases](https://github.com/ferelking242/novagramx/releases) — Stable releases
+- [GitHub Actions](https://github.com/iguvar17boldog/novagramx/actions/workflows/staging.yml) — CI builds (arm64-v8a, review candidates)
+- [GitHub Releases](https://github.com/iguvar17boldog/novagramx/releases) — Stable releases
 
 ---
 
@@ -49,9 +49,13 @@ Built on Nekogram and AyuGram. The main additions are native LLM support, voice 
 
 ---
 
+## KVARTA R1.1 RC1
+
+Based on upstream NagramX 12.9.2 (1260), with KVARTA Feed/Research and the existing signing identity. Use only the KVARTA Releases page for approved updates; do not install upstream APKs over the fork.
+
 ## Build locally
 
-1. Get API credentials from [my.telegram.org](https://my.telegram.org/auth).
+1. Initialize the exact pinned native submodules: `git submodule update --init --recursive`. Get API credentials from [my.telegram.org](https://my.telegram.org/auth).
 
 2. Create `local.properties` in the project root:
    ```
@@ -62,7 +66,7 @@ Built on Nekogram and AyuGram. The main additions are native LLM support, voice 
    ALIAS_PASS=your_alias_password
    ```
 
-3. Replace `TMessagesProj/release.keystore` with your own keystore.
+3. For an upgrade, use the existing KVARTA signing key. Do not generate a replacement key.
 
 4. Add FCM support (optional): replace `TMessagesProj/google-services.json` with your own.
 
@@ -76,16 +80,7 @@ Built on Nekogram and AyuGram. The main additions are native LLM support, voice 
 
 ## GitHub Actions
 
-Set these repository secrets:
-
-| Secret | Description |
-|---|---|
-| `LOCAL_PROPERTIES` | Base64-encoded content of `local.properties` (see above) |
-| `HELPER_BOT_TOKEN` | Telegram bot token — for posting builds to a channel (optional) |
-| `HELPER_BOT_TARGET` | Telegram chat ID to post builds to (optional) |
-| `HELPER_BOT_CANARY_TARGET` | Telegram chat ID for canary builds (optional) |
-
-The `dev` branch triggers a staging build on every push. The workflow produces a signed arm64-v8a APK as a GitHub artifact.
+The RC1 staging workflow restores the existing `KVARTA_KEYSTORE_B64` / `KVARTA_KEYSTORE_PASS` secrets, verifies the final APK signer and package, and uploads an Actions artifact for review. It does not publish to Telegram or GitHub Releases. The release signing key must not be shared.
 
 ---
 

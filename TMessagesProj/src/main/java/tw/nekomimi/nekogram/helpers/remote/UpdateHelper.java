@@ -67,13 +67,14 @@ public class UpdateHelper extends BaseRemoteHelper {
                 return files.get(abi);
             }
         }
-        return files.get("arm64-v8a");
+        return files.getOrDefault("universal", files.get("arm64-v8a"));
     }
 
     private Map<String, Integer> jsonToMap(JSONObject obj) {
         Map<String, Integer> map = new HashMap<>();
         List<String> abis = new ArrayList<>();
         abis.add("arm64-v8a");
+        abis.add("universal");
         try {
             for (var abi : abis) {
                 map.put(abi, obj.getInt(abi));
@@ -199,8 +200,22 @@ public class UpdateHelper extends BaseRemoteHelper {
         checkNewVersionAvailable(delegate, false);
     }
 
+    // KVARTA candidates use only the manually approved GitHub Releases channel.
+    public static final String KVARTA_RELEASES = "https://github.com/iguvar17boldog/novagramx/releases";
+
+    @Override
+    public void load() {
+        load(null);
+    }
+
+    @Override
+    public void load(Delegate delegate) {
+        if (delegate != null) {
+            delegate.onTLResponse(null, null);
+        }
+    }
+
     public void checkNewVersionAvailable(Delegate delegate, boolean updateAlways) {
-        this.updateAlways = updateAlways;
         load(delegate);
     }
 

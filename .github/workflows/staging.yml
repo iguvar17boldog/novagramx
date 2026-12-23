@@ -1,149 +1,88 @@
 name: Staging build
-
 on:
   push:
     branches:
-      - kvarta/research-r0.1
-      - kvarta/research-r0.2
-      - kvarta/research-r0.3
-      - kvarta/research-r0.4
-      - kvarta/research-r0.5
-      - kvarta/research-r0.6
-      - kvarta/research-r0.7
-      - kvarta/research-r0.7.1
-      - kvarta/research-r1.0-alpha
-      - kvarta/research-r1.0-beta
-      - kvarta/research-r1.0-rc
-      - kvarta/research-r1.0-rc2
-    paths-ignore:
-      - '**.md'
-      - '.github/**'
-      - '!.github/workflows/staging.yml'
+      - kvarta/research-r1.1-rc1
   workflow_dispatch:
-    inputs:
-      upload:
-        description: 'Skip Upload: Set to "y" to skip uploading the build.'
-        required: false
-
 permissions:
   contents: read
-  actions: read
-  models: read
-
 jobs:
   build:
-    name: Gradle Build
+    if: github.repository == 'iguvar17boldog/novagramx' && github.ref == 'refs/heads/kvarta/research-r1.1-rc1'
     runs-on: ubuntu-latest
-    outputs:
-      build_timestamp: ${{ steps.staging_build_step.outputs.build_timestamp }}
     env:
+      NATIVE_TARGET: arm64-v8a
       CCACHE_COMPILERCHECK: "%compiler% -dumpmachine; %compiler% -dumpversion"
-      CCACHE_HARDLINK: "true"
-      CCACHE_NOHASHDIR: "true"
-      CCACHE_MAXSIZE: "10G"
-      NATIVE_TARGET: "arm64-v8a"
-      NDK_VERSION: "27.2.12479018"
-      BUILD_TOOLS_VERSION: "36.0.0"
-      ANDROID_API: "36"
+      CCACHE_MAXSIZE: 10G
+      COMMIT_ID: ${{ github.sha }}
+      EXPECTED_CERT: 8ddb5aadd50349e301ea1ba1f18e09351556c580367c03a91e9fc887b5682be6
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Set up JDK
-        uses: actions/setup-java@v4
+      - uses: actions/checkout@v7
         with:
-          distribution: 'temurin'
+          submodules: recursive
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
           java-version: '21'
-
       - name: Test KVARTA feed index
         run: |
           mkdir -p "$RUNNER_TEMP/kvarta-feed-test"
           javac -d "$RUNNER_TEMP/kvarta-feed-test" TMessagesProj/src/main/java/tw/nekomimi/nekogram/kvarta/FeedIndex.java tools/kvarta/FeedIndexTest.java
           java -cp "$RUNNER_TEMP/kvarta-feed-test" tw.nekomimi.nekogram.kvarta.FeedIndexTest
-
-      - name: Set up Ccache
-        uses: hendrikmuhs/ccache-action@v1.2
+      - uses: hendrikmuhs/ccache-action@v1.2.23
         with:
           append-timestamp: false
-          max-size: 10G
-
-      - name: Cache Android NDK
-        id: cache-ndk
-        uses: actions/cache@v4
+      - uses: gradle/actions/setup-gradle@v6
+      - uses: android-actions/setup-android@v4
         with:
-          path: ${{ env.ANDROID_HOME }}/ndk/${{ env.NDK_VERSION }}
-          key: ndk-${{ env.NDK_VERSION }}
-
-      - name: Cache Android SDK build-tools & platform
-        id: cache-sdk
-        uses: actions/cache@v4
-        with:
-          path: |
-            ${{ env.ANDROID_HOME }}/build-tools/${{ env.BUILD_TOOLS_VERSION }}
-            ${{ env.ANDROID_HOME }}/platforms/android-${{ env.ANDROID_API }}
-          key: sdk-buildtools-${{ env.BUILD_TOOLS_VERSION }}-platform-${{ env.ANDROID_API }}
-
-      - name: Set up Android SDK Tools
-        if: steps.cache-ndk.outputs.cache-hit != 'true' || steps.cache-sdk.outputs.cache-hit != 'true'
-        uses: android-actions/setup-android@v3
-        with:
-          packages: "build-tools;${{ env.BUILD_TOOLS_VERSION }} ndk;${{ env.NDK_VERSION }} platforms;android-${{ env.ANDROID_API }}"
-
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          cache-disabled: false
-          gradle-home-cache-cleanup: true
-
-      - name: Configure Android SDK Path
+          packages: "build-tools;36.0.0 ndk;27.2.12479018 platforms;android-37.0"
+      - name: Install native build dependencies
         run: |
-          echo "sdk.dir=${ANDROID_HOME}" >> local.properties
-
-      - name: Modify Gradle JVM Args & enable parallel build
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends --yes nasm
+      - name: Configure Android SDK
         run: |
-          MEMORY_KB=$(awk '/MemTotal/ {print $2}' /proc/meminfo)
-          MEMORY_GB=$((MEMORY_KB / 1024 / 1024))
-          echo "Detected memory size: ${MEMORY_GB}GB"
-          sed -i '/^org\.gradle\.jvmargs=/d' gradle.properties
-          if [ $MEMORY_GB -ge 12 ]; then
-            echo "org.gradle.jvmargs=-Xmx8G -XX:MaxMetaspaceSize=2G -XX:+UseParallelGC -XX:+HeapDumpOnOutOfMemoryError -Dfile.encoding=UTF-8" >> gradle.properties
-          else
-            echo "org.gradle.jvmargs=-Xmx4G -XX:MaxMetaspaceSize=1G -XX:+UseParallelGC -Dfile.encoding=UTF-8" >> gradle.properties
-          fi
-          echo "org.gradle.parallel=true" >> gradle.properties
-          echo "org.gradle.caching=true" >> gradle.properties
-          echo "org.gradle.configuration-cache=true" >> gradle.properties
-          echo "org.gradle.configuration-cache.problems=warn" >> gradle.properties
-          cat gradle.properties
-
-      - name: Restore KVARTA signing key
+          printf 'sdk.dir=%s\n' "$ANDROID_HOME" > local.properties
+      - name: Restore existing KVARTA signing key and build
         env:
           KEY_B64: ${{ secrets.KVARTA_KEYSTORE_B64 }}
-          KEY_PASS: ${{ secrets.KVARTA_KEYSTORE_PASS }}
+          KEYSTORE_PASS: ${{ secrets.KVARTA_KEYSTORE_PASS }}
+          ALIAS_NAME: novagramx
+          ALIAS_PASS: ${{ secrets.KVARTA_KEYSTORE_PASS }}
         run: |
-          test -n "$KEY_B64" && test -n "$KEY_PASS"
+          set -euo pipefail
+          test -n "$KEY_B64" && test -n "$KEYSTORE_PASS"
+          umask 077
+          trap 'rm -f TMessagesProj/release.keystore' EXIT
           printf '%s' "$KEY_B64" | base64 --decode > TMessagesProj/release.keystore
-          chmod 600 TMessagesProj/release.keystore
-          echo "KEYSTORE_PASS=$KEY_PASS" >> "$GITHUB_ENV"
-          echo "ALIAS_NAME=novagramx" >> "$GITHUB_ENV"
-          echo "ALIAS_PASS=$KEY_PASS" >> "$GITHUB_ENV"
-
-      - name: Staging Build
-        id: staging_build_step
-        env:
-          COMMIT_ID: ${{ github.sha }}
-        run: |
           export BUILD_TIMESTAMP=$(date +%s)
-          echo "build_timestamp=$BUILD_TIMESTAMP" >> "$GITHUB_OUTPUT"
+          unset LOCAL_PROPERTIES
           ./gradlew TMessagesProj:assembleStaging --build-cache --parallel
-
-          APK=$(find TMessagesProj/build/outputs/apk -name '*arm64-v8a*.apk')
-          APK=$(dirname $APK)
-          echo "APK=$APK" >> $GITHUB_ENV
-
-      - uses: actions/upload-artifact@v4
+      - name: Verify APK identity, architecture and signer
+        run: |
+          set -euo pipefail
+          mapfile -t apks < <(find TMessagesProj/build/outputs/apk/staging -type f -name '*arm64-v8a*.apk')
+          test "${#apks[@]}" -eq 1
+          apk="${apks[0]}"
+          sdk="$ANDROID_HOME/build-tools/36.0.0"
+          "$sdk/apksigner" verify --verbose --print-certs "$apk" > "$RUNNER_TEMP/signer.txt"
+          cat "$RUNNER_TEMP/signer.txt"
+          mapfile -t certs < <(sed -n 's/^Signer #[0-9][0-9]* certificate SHA-256 digest: //p' "$RUNNER_TEMP/signer.txt")
+          test "${#certs[@]}" -eq 1
+          test "${certs[0],,}" = "$EXPECTED_CERT"
+          "$sdk/aapt" dump badging "$apk" > "$RUNNER_TEMP/badging.txt"
+          grep -F "package: name='nu.gpu.nagram' versionCode='1261' versionName='12.9.2-KVARTA-R1.1-RC1" "$RUNNER_TEMP/badging.txt"
+          grep -F "native-code: 'arm64-v8a'" "$RUNNER_TEMP/badging.txt"
+          mkdir -p "$RUNNER_TEMP/kvarta-artifact"
+          cp "$apk" "$RUNNER_TEMP/kvarta-artifact/"
+          cp "$RUNNER_TEMP/signer.txt" "$RUNNER_TEMP/badging.txt" "$RUNNER_TEMP/kvarta-artifact/"
+          printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/kvarta-artifact/commit.txt"
+          cd "$RUNNER_TEMP/kvarta-artifact"
+          sha256sum ./*.apk > SHA256SUMS
+      - uses: actions/upload-artifact@v7
         with:
           name: Staging
-          path: ${{ env.APK }}
-
-# Initialize workflow in fork
+          path: ${{ runner.temp }}/kvarta-artifact/
+          if-no-files-found: error

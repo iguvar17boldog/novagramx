@@ -204,6 +204,7 @@
     <string name="CreateCode">Buat Kode</string>
     <string name="CreateCodeLanguage">Bahasa</string>
     <string name="NoCaptionForward">Teruskan Tanpa Teks</string>
+    <string name="NoCaptionForwardShort">Tanpa Teks</string>
     <string name="PreferCommonGroupsTab">Lebih suka Tab Grup</string>
     <string name="PreferCommonGroupsTabNotice">Pilih otomatis tab \"Grup\" alih-alih \"Hadiah\" bila memungkinkan.</string>
     <string name="GroupedMessageMenu">Menu Pesan Grup</string>
@@ -331,4 +332,11 @@
     <string name="TabletModeOn">Nyala</string>
     <string name="TabletModeOff">Mati</string>
     <string name="HideDialogsSearchField">Sembunyikan Kotak Pencarian</string>
+    <string name="DeepLTranslateKey">Kunci API DeepL</string>
+    <string name="DeepLTranslateKeyNotice">Konfigurasikan Kunci API DeepL, biarkan kosong untuk menggunakan kredensial bawaan.</string>
+    <string name="DefaultScheduleDelay">Penundaan bawaan</string>
+    <string name="ExportAyuDB">Ekspor Basis Data</string>
+    <string name="ImportAyuDB">Impor Basis Data</string>
+    <string name="ImportAyuDBAlert">Basis data pesan saat ini akan diganti. Aplikasi akan dimulai ulang setelah proses impor selesai.</string>
+    <string name="DisableSwipeToNext">Nonaktifkan Geser ke Berikutnya</string>
 </resources>
