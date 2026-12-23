@@ -72,6 +72,7 @@ public class NekoSettingsActivity extends BaseNekoSettingsActivity {
     private int generalRow;
     private int translatorRow;
     private int kvartaRow;
+    private int kvartaFeedRow;
     private String kvartaExportFormat;
     private int chatRow;
     private int passcodeRow;
@@ -94,6 +95,7 @@ public class NekoSettingsActivity extends BaseNekoSettingsActivity {
         generalRow = addRow();
         translatorRow = addRow();
         kvartaRow = addRow();
+        kvartaFeedRow = addRow();
         chatRow = addRow();
         if (!PasscodeHelper.isSettingsHidden()) {
             passcodeRow = addRow();
@@ -344,6 +346,10 @@ public class NekoSettingsActivity extends BaseNekoSettingsActivity {
             presentFragment(new NekoExperimentalSettingsActivity());
         } else if (position == translatorRow) {
             presentFragment(new NekoTranslatorSettingsActivity());
+        } else if (position == kvartaFeedRow) {
+            tw.nekomimi.nekogram.kvarta.KvartaFeedActivity feed = new tw.nekomimi.nekogram.kvarta.KvartaFeedActivity();
+            feed.setCurrentAccount(getCurrentAccount());
+            presentFragment(feed);
         } else if (position == kvartaRow) {
             tw.nekomimi.nekogram.kvarta.KvartaResearch.open(getParentActivity(), this::openKvartaExport);
         } else if (position == aboutRow) {
@@ -403,6 +409,8 @@ public class NekoSettingsActivity extends BaseNekoSettingsActivity {
                         textCell.setTextAndIcon(getString(R.string.General), R.drawable.msg_theme, true);
                     } else if (position == translatorRow) {
                         textCell.setTextAndIcon(getString(R.string.TranslatorSettings), R.drawable.ic_translate, true);
+                    } else if (position == kvartaFeedRow) {
+                        textCell.setTextAndIcon("KVARTA Feed", R.drawable.msg_discussion, true);
                     } else if (position == kvartaRow) {
                         textCell.setTextAndIcon("KVARTA Research", R.drawable.magic_stick_solar, true);
                     } else if (position == passcodeRow) {
@@ -430,7 +438,7 @@ public class NekoSettingsActivity extends BaseNekoSettingsActivity {
         public int getItemViewType(int position) {
             if (position == categoriesEndRow || position == nSettingsEndRow) {
                 return TYPE_SHADOW;
-            } else if (position == chatRow || position == generalRow || position == passcodeRow || position == experimentRow || position == translatorRow || position == kvartaRow ||
+            } else if (position == chatRow || position == generalRow || position == passcodeRow || position == experimentRow || position == translatorRow || position == kvartaRow || position == kvartaFeedRow ||
                     position == importSettingsRow || position == exportSettingsRow || position == resetSettingsRow || position == appRestartRow ||
                     position == aboutRow) {
                 return TYPE_TEXT;

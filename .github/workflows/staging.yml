@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - kvarta/research-r0.1
+      - kvarta/research-r0.2
     paths-ignore:
       - '**.md'
       - '.github/**'
@@ -43,6 +44,12 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '21'
+
+      - name: Test KVARTA feed index
+        run: |
+          mkdir -p "$RUNNER_TEMP/kvarta-feed-test"
+          javac -d "$RUNNER_TEMP/kvarta-feed-test" TMessagesProj/src/main/java/tw/nekomimi/nekogram/kvarta/FeedIndex.java tools/kvarta/FeedIndexTest.java
+          java -cp "$RUNNER_TEMP/kvarta-feed-test" tw.nekomimi.nekogram.kvarta.FeedIndexTest
 
       - name: Set up Ccache
         uses: hendrikmuhs/ccache-action@v1.2
