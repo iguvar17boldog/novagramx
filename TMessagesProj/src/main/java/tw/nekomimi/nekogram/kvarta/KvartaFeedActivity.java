@@ -75,6 +75,7 @@ public final class KvartaFeedActivity extends BaseFragment {
     private final Runnable checkReadState = new Runnable() {
         @Override public void run() {
             if (!resumed || destroyed) return;
+            if(!accountActive()){render();return;}
             boolean changed = false;
             for (long id : channels) {
                 int max = readMax(id);
@@ -87,7 +88,8 @@ public final class KvartaFeedActivity extends BaseFragment {
     private long lastRefresh;
     private final Runnable autoRefresh = new Runnable() {
         @Override public void run() {
-            if (!resumed || destroyed) return;
+            if (!resumed || destroyed || !accountActive()) return;
+            if(localAiBusy.get()){handler.postDelayed(this,refreshInterval());return;}
             if (!active && !pending.isEmpty()) scheduleContinuation(0);
             else if (!active && SystemClock.elapsedRealtime() >= cooldownUntil
                     && SystemClock.elapsedRealtime() - lastRefresh >= refreshInterval()) startRefresh();
@@ -125,10 +127,14 @@ public final class KvartaFeedActivity extends BaseFragment {
     private boolean priorityFirst, hideAds, onlyWatch, autoTranslate, dedupe, readerMode, ecoMode;
     private final Map<String,FeedIndex.Archived> archive=new LinkedHashMap<>();
     private AtomicFile archiveFile;
+    private boolean archiveFault;
+    private int ownerAccount=-1;
+    private long ownerUid;
     private static final int ARCHIVE_MAX_BYTES=1024*1024;
     private long watchSince;
     private int recentMatches;
     private int aiPort=8080, readerGeneration, ttsGeneration;
+    private AlertDialog activeReader;
     private TextToSpeech readerTts;
     private volatile int localAiToken;
     private final java.util.concurrent.atomic.AtomicBoolean localAiBusy = new java.util.concurrent.atomic.AtomicBoolean();
@@ -149,10 +155,14 @@ public final class KvartaFeedActivity extends BaseFragment {
     private String notice = "";
     private long refreshInterval() { return ecoMode ? 600000L : AUTO_MS; }
     private int dp(int n) { return AndroidUtilities.dp(n); }
-    private boolean valid(int token) { return !destroyed && active && token == generation && getUserConfig().isClientActivated(); }
+    private boolean accountActive() {
+        return FeedIndex.sameOwner(ownerAccount,ownerUid,getCurrentAccount(),getUserConfig().getClientUserId(),getUserConfig().isClientActivated());
+    }
+    private boolean valid(int token) { return !destroyed && active && token == generation && accountActive(); }
 
     @Override public View createView(Context context) {
-        actionBar.setTitle("KVARTA Feed R1.0 Beta");
+        actionBar.setTitle("KVARTA Feed R1.0 RC");
+        ownerAccount=getCurrentAccount(); ownerUid=getUserConfig().getClientUserId();
         prefs = context.getSharedPreferences("kvarta_feed_v06_" + getCurrentAccount() + "_" + getUserConfig().getClientUserId(), Context.MODE_PRIVATE);
         priorityChannels.clear();
         for (String entry : prefs.getStringSet("priority_channels", Collections.emptySet()))
@@ -395,6 +405,7 @@ public final class KvartaFeedActivity extends BaseFragment {
         wrap.addView(row,new LinearLayout.LayoutParams(-1,-2)); return row;
     }
     private void smartMenu(Context ctx) {
+        if(!accountActive())return;
         resetReadGesture();
         LinearLayout wrap=new LinearLayout(ctx); wrap.setOrientation(LinearLayout.VERTICAL);
         wrap.setPadding(dp(16),dp(4),dp(16),dp(8));
@@ -484,7 +495,7 @@ public final class KvartaFeedActivity extends BaseFragment {
         if(translatingRequest!=0) { getConnectionsManager().cancelRequest(translatingRequest,true); translatingRequest=0; }
     }
     private boolean translationAllowed() {
-        return autoTranslate && !ecoMode && resumed && !destroyed && getUserConfig().isClientActivated()
+        return autoTranslate && !ecoMode && resumed && !destroyed && accountActive()
                 && NekoConfig.sendReadMessagePackets.Bool() && !getMessagesController().ignoreSetOnline;
     }
     private void translateVisible() {
@@ -647,7 +658,7 @@ public final class KvartaFeedActivity extends BaseFragment {
         if (!pending.isEmpty()) startBatch(); else startRefresh();
     }
     private boolean mayMarkRead() {
-        return resumed && !destroyed && getUserConfig().isClientActivated()
+        return resumed && !destroyed && accountActive()
                 && NekoConfig.sendReadMessagePackets.Bool()
                 && !getMessagesController().ignoreSetOnline;
     }
@@ -694,6 +705,8 @@ public final class KvartaFeedActivity extends BaseFragment {
     }
     private boolean markViewed(FeedIndex.Post p) {
         if (!mayMarkRead() || p.protectedContent) return false;
+        FeedIndex.Post latest=index.get(p.key());
+        if(latest!=null&&latest.protectedContent)return false;
         TLRPC.Chat c = joinedChannel(p.channelId);
         TLRPC.Dialog d = getMessagesController().getDialog(-p.channelId);
         if (c == null || c.noforwards || d == null) return false;
@@ -735,7 +748,7 @@ public final class KvartaFeedActivity extends BaseFragment {
         handler.postDelayed(continueQueue, Math.max(delay, Math.max(0L, cooldownUntil - SystemClock.elapsedRealtime())));
     }
     private void startRefresh() {
-        if (active || destroyed || !resumed || !getUserConfig().isClientActivated()) return;
+        if (active || destroyed || !resumed || !accountActive()) return;
         if (SystemClock.elapsedRealtime() < cooldownUntil) { notice = "Пауза після FLOOD_WAIT; повторіть пізніше."; render(); return; }
         handler.removeCallbacks(continueQueue);
         active = true; scanningDialogs = true; generation++; partial = false; scanned = failures = folderPage = protectedSkipped = 0;
@@ -781,7 +794,7 @@ public final class KvartaFeedActivity extends BaseFragment {
         nextHistory(token);
     }
     private void startOlder() {
-        if (active || destroyed || !getUserConfig().isClientActivated() || SystemClock.elapsedRealtime() < cooldownUntil) return;
+        if (active || destroyed || !accountActive() || SystemClock.elapsedRealtime() < cooldownUntil) return;
         older = true; pending.clear(); timeouts.clear();
         for (long id : channels) if (olderOffsets.getOrDefault(id, 0) > 0) pending.add(id);
         if (pending.isEmpty()) { notice = "Старіших дописів немає"; render(); return; }
@@ -789,7 +802,7 @@ public final class KvartaFeedActivity extends BaseFragment {
         startBatch();
     }
     private void startBatch() {
-        if (active || destroyed || !resumed || pending.isEmpty() || !getUserConfig().isClientActivated()) return;
+        if (active || destroyed || !resumed || pending.isEmpty() || !accountActive()) return;
         if (SystemClock.elapsedRealtime() < cooldownUntil) { notice = "Пауза перед наступними запитами."; render(); scheduleContinuation(0); return; }
         handler.removeCallbacks(continueQueue);
         active = true; generation++; batchRemaining = BATCH; nextHistory(generation);
@@ -885,6 +898,14 @@ public final class KvartaFeedActivity extends BaseFragment {
     }
     private void render() {
         if (adapter == null || destroyed) return;
+        if(!accountActive()){
+            if(activeReader!=null)activeReader.dismiss();
+            cancelVisibleReads();cancelTranslation();stopReaderTts();closeLocalAi();
+            if(active)stop();
+            index.clear();displayed.clear();media.clear();translated.clear();translationSources.clear();archive.clear();
+            adapter.notifyDataSetChanged();status.setText("Обліковий запис змінився. Закрийте і відкрийте стрічку знову.");
+            refresh.setEnabled(false);more.setEnabled(false);smart.setEnabled(false);return;
+        }
         int first = list.getFirstVisiblePosition();
         String anchor = first > 0 && first < displayed.size() ? displayed.get(first).key() : null;
         int top = list.getChildCount() > 0 ? list.getChildAt(0).getTop() : 0;
@@ -984,7 +1005,7 @@ public final class KvartaFeedActivity extends BaseFragment {
     private boolean eligibleReader(FeedIndex.Post p) {
         TLRPC.Chat chat=joinedChannel(p.channelId);
         FeedIndex.Post current=index.get(p.key());
-        return chat!=null && !chat.noforwards && !p.protectedContent && (current==null||!current.protectedContent) && !bookmarkPlaceholders.contains(p.key());
+        return accountActive() && chat!=null && !chat.noforwards && !p.protectedContent && (current==null||!current.protectedContent) && !bookmarkPlaceholders.contains(p.key());
     }
     private void shareText(Context ctx,String title,String value) {
         Intent intent=new Intent(Intent.ACTION_SEND); intent.setType("text/plain");
@@ -997,7 +1018,7 @@ public final class KvartaFeedActivity extends BaseFragment {
     }
     private long unixNow() {return System.currentTimeMillis()/1000L;}
     private void loadArchive() {
-        archive.clear();
+        archive.clear();archiveFault=false;
         if(archiveFile==null)return;
         try(InputStream in=archiveFile.openRead();ByteArrayOutputStream out=new ByteArrayOutputStream()) {
             byte[] buf=new byte[4096];int n;
@@ -1010,14 +1031,14 @@ public final class KvartaFeedActivity extends BaseFragment {
                 FeedIndex.Archived a=new FeedIndex.Archived(p,row.getLong("saved_at"));
                 if(a.validAt(unixNow()))archive.put(p.key(),a);
             }catch(Exception ignored){}
-            if(archive.size()!=rows.length())persistArchive();
+            if(archive.size()!=rows.length()&&!persistArchive())archiveFault=true;
         } catch(java.io.FileNotFoundException ignored) {} catch(Exception ignored) {
             // Do not overwrite a corrupt/unreadable store automatically.
-            archive.clear();
+            archive.clear();archiveFault=true;
         }
     }
     private boolean persistArchive() {
-        if(archiveFile==null)return false;
+        if(archiveFile==null||archiveFault||!accountActive())return false;
         FileOutputStream stream=null;
         try {
             JSONArray rows=new JSONArray();
@@ -1032,29 +1053,31 @@ public final class KvartaFeedActivity extends BaseFragment {
         }catch(Exception e){if(stream!=null)archiveFile.failWrite(stream);return false;}
     }
     private void purgeArchive() {
-        if(archive.isEmpty())return;
+        if(archive.isEmpty()||!accountActive()||archiveFault)return;
         boolean changed=archive.values().removeIf(a->{
             TLRPC.Chat chat=getMessagesController().getChat(a.post.channelId);
             FeedIndex.Post live=index.get(a.post.key());
             return !a.validAt(unixNow()) || (chat!=null&&(!ChatObject.isInChat(chat)||chat.noforwards))
                     || (live!=null&&live.protectedContent);
         });
-        if(changed)persistArchive();
+        if(changed&&!persistArchive())archiveFault=true;
     }
     private boolean archiveAvailable(FeedIndex.Archived a) {
         TLRPC.Chat chat=joinedChannel(a.post.channelId);
         FeedIndex.Post current=index.get(a.post.key());
-        return a.validAt(unixNow())&&chat!=null&&!chat.noforwards&&(current==null||!current.protectedContent);
+        return accountActive()&&!archiveFault&&a.validAt(unixNow())&&chat!=null&&!chat.noforwards&&(current==null||!current.protectedContent);
     }
     private void archivePost(Context ctx,FeedIndex.Post p,TextView state) {
         if(!eligibleReader(p)||!FeedIndex.archiveEligible(p))return;
         purgeArchive();
+        if(archiveFault){state.setText("Сховище архіву недоступне. Перевірте або очистіть його через Centre.");return;}
         if(!archive.containsKey(p.key())&&archive.size()>=FeedIndex.ARCHIVE_LIMIT){state.setText("Архів заповнений: 100 дописів. Видаліть непотрібний.");return;}
         FeedIndex.Archived old=archive.put(p.key(),new FeedIndex.Archived(p,unixNow()));
         if(!persistArchive()){if(old==null)archive.remove(p.key());else archive.put(p.key(),old);state.setText("Не вдалося зберегти офлайн");}
         else state.setText("Збережено локальний уривок на 30 днів");
     }
     private void showArchive(Context ctx) {
+        if(!accountActive())return;
         purgeArchive();
         List<FeedIndex.Archived> available=new ArrayList<>();
         for(FeedIndex.Archived a:archive.values())if(archiveAvailable(a))available.add(a);
@@ -1067,9 +1090,13 @@ public final class KvartaFeedActivity extends BaseFragment {
         AlertDialog.Builder builder=dialogBuilder(ctx).setTitle("Офлайн-архів · "+available.size()+"/"+archive.size())
             .setPositiveButton("Закрити",null).setNeutralButton("Очистити",(d,w)->dialogBuilder(ctx).setTitle("Видалити всі локальні уривки?")
                 .setMessage("Оригінали Telegram не змінюються.").setNegativeButton("Скасувати",null).setPositiveButton("Видалити",(a,b)->{
-                    archive.clear();archiveFile.delete();showArchive(ctx);
+                    if(!accountActive())return;
+                    archiveFile.delete();archiveFault=archiveFile.getBaseFile().exists();
+                    if(!archiveFault)archive.clear();
+                    showArchive(ctx);
                 }).show());
-        if(names.length==0)builder.setMessage("Немає доступних офлайн-уривків. Збережіть допис у режимі читання.");
+        if(archiveFault)builder.setMessage("Не вдалося прочитати або оновити приватний архів. Записи не показуються. Можна очистити локальне сховище з підтвердженням.");
+        else if(names.length==0)builder.setMessage("Немає доступних офлайн-уривків. Збережіть допис у режимі читання.");
         else builder.setItems(names,(d,i)->openArchiveItem(ctx,available.get(i)));
         builder.show();
     }
@@ -1083,9 +1110,10 @@ public final class KvartaFeedActivity extends BaseFragment {
             .setPositiveButton("Оригінал",(d,w)->openOriginal(p)).show();
     }
     private void openIntelligence(Context ctx) {
+        if(!accountActive())return;
         resetReadGesture();
         String[] actions={"Огляд поточної стрічки","Огляд за 24 години","Огляд за 7 днів","Джерела та моніторинг",
-            "Офлайн-архів","Експорт Research Intelligence (JSON)","KVARTA News · барометри","Локальний ШІ · порт"};
+            "Офлайн-архів","Експорт Research Intelligence (JSON)","KVARTA News · барометри","Локальний ШІ · порт","Діагностика локального ШІ"};
         dialogBuilder(ctx).setTitle("KVARTA Intelligence Centre").setItems(actions,(d,i)->{
             if(i==0) showDigest(ctx,false,0);
             else if(i==1) showDigest(ctx,false,86400);
@@ -1096,7 +1124,7 @@ public final class KvartaFeedActivity extends BaseFragment {
             else if(i==6) {
                 try { ctx.startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse("https://kvartanews.uk/"))); }
                 catch(Exception e) { Toast.makeText(ctx,"Не знайдено браузера",Toast.LENGTH_SHORT).show(); }
-            } else editAiPort(ctx);
+            } else if(i==7)editAiPort(ctx);else testLocalAi(ctx);
         }).show();
     }
     private List<FeedIndex.Post> researchSelection(long period) {
@@ -1157,6 +1185,26 @@ public final class KvartaFeedActivity extends BaseFragment {
                 catch(NumberFormatException e){Toast.makeText(ctx,"Порт має бути 1024–65535",Toast.LENGTH_SHORT).show();}
             }).show();
     }
+    private void testLocalAi(Context ctx) {
+        if(!accountActive())return;
+        if(!localAiBusy.compareAndSet(false,true)){Toast.makeText(ctx,"Локальний запит вже виконується",Toast.LENGTH_SHORT).show();return;}
+        final int token=++localAiToken;final int port=aiPort;
+        AlertDialog dialog=dialogBuilder(ctx).setTitle("Локальний ШІ · діагностика")
+                .setMessage("Перевірка 127.0.0.1:"+port+"… Тексти дописів не передаються.")
+                .setPositiveButton("Закрити",null).create();
+        dialog.setOnDismissListener(d->closeLocalAi());dialog.show();
+        new Thread(()->{
+            String value;
+            try{
+                JSONObject models=new JSONObject(localAiRequest(token,port,"/v1/models",null));
+                JSONArray rows=models.getJSONArray("data");
+                value=rows.length()>0?"Сервер доступний. Модель: "+FeedIndex.excerpt(rows.getJSONObject(0).getString("id"),160)
+                    :"Сервер відповідає, але модель не знайдена.";
+            }catch(Exception e){value="Не вдалося підключитися до локального сервера. Перевірте llama-server у Termux, порт та локальний HTTP.";}
+            final String output=value; localAiBusy.set(false);
+            handler.post(()->{if(token==localAiToken&&dialog.isShowing()&&!destroyed&&accountActive())dialog.setMessage(output);});
+        },"kvarta-local-probe").start();
+    }
     private void stopReaderTts() {
         ttsGeneration++; if(readerTts!=null){readerTts.stop();readerTts.shutdown();readerTts=null;}
     }
@@ -1180,10 +1228,11 @@ public final class KvartaFeedActivity extends BaseFragment {
     }
     private String localAiRequest(int token,int port,String path,JSONObject body) throws Exception {
         if(token!=localAiToken)throw new java.io.IOException("Cancelled");
+        long deadline=SystemClock.elapsedRealtime()+50000L;
         URL url=new URL("http://127.0.0.1:"+port+path);
         HttpURLConnection conn=(HttpURLConnection)url.openConnection(java.net.Proxy.NO_PROXY);
         try {
-            conn.setInstanceFollowRedirects(false);conn.setConnectTimeout(3500);conn.setReadTimeout(45000);
+            conn.setInstanceFollowRedirects(false);conn.setConnectTimeout(3500);conn.setReadTimeout(body==null?5000:40000);
             conn.setRequestProperty("Accept","application/json");
             if(body!=null){conn.setRequestMethod("POST");conn.setDoOutput(true);conn.setRequestProperty("Content-Type","application/json");
                 byte[] bytes=body.toString().getBytes(StandardCharsets.UTF_8);
@@ -1193,7 +1242,7 @@ public final class KvartaFeedActivity extends BaseFragment {
             if(conn.getResponseCode()!=200)throw new java.io.IOException("Local server returned HTTP "+conn.getResponseCode());
             try(InputStream in=conn.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){
                 byte[] buf=new byte[4096];int n;
-                while((n=in.read(buf))!=-1){if(token!=localAiToken||out.size()+n>65536)throw new java.io.IOException("Cancelled or oversized response");out.write(buf,0,n);}
+                while((n=in.read(buf))!=-1){if(token!=localAiToken||SystemClock.elapsedRealtime()>deadline||out.size()+n>65536)throw new java.io.IOException("Cancelled or oversized response");out.write(buf,0,n);}
                 return new String(out.toByteArray(),StandardCharsets.UTF_8);
             }
         } finally {conn.disconnect();}
@@ -1232,6 +1281,7 @@ public final class KvartaFeedActivity extends BaseFragment {
         String tr=p.text.equals(translationSources.get(p.key()))?translated.get(p.key()):null;
         content.setText(tr!=null&&!tr.equals(p.text)?"Переклад UA\n"+tr+"\n\nОригінал\n"+p.text:p.text);body.addView(content);
         TextView state=new TextView(ctx);state.setTextColor(foreground());body.addView(state);
+        TextView read=menuLink(ctx,body,"Позначити прочитаним");
         TextView speak=menuLink(ctx,body,"Озвучити українською (офлайн)");
         TextView stop=menuLink(ctx,body,"Зупинити озвучування");
         TextView ai=menuLink(ctx,body,"Коротке резюме · локальний ШІ");
@@ -1239,6 +1289,13 @@ public final class KvartaFeedActivity extends BaseFragment {
         TextView saveOffline=menuLink(ctx,body,"Зберегти офлайн");
         AlertDialog dialog=dialogBuilder(ctx).setTitle("Режим читання").setView(scroll).setNegativeButton("Закрити",null)
                 .setPositiveButton("Оригінал",(d,w)->openOriginal(p)).create();
+        read.setOnClickListener(v->{
+            if(!eligibleReader(p))return;
+            if(!mayMarkRead()){state.setText("Прочитання призупинено режимом приватності");return;}
+            if(p.id<=readMax(p.channelId)){state.setText("Допис уже прочитано");return;}
+            if(markViewed(p)){state.setText("Позначено прочитаним через штатний механізм Telegram");render();}
+            else state.setText("Не вдалося позначити допис");
+        });
         speak.setOnClickListener(v->{if(eligibleReader(p))speakReader(ctx,tr!=null?tr:p.text,new Locale("uk","UA"),state);});
         stop.setOnClickListener(v->{stopReaderTts();state.setText("");});
         ai.setOnClickListener(v->{if(eligibleReader(p))dialogBuilder(ctx).setTitle("Локальний ШІ")
@@ -1248,11 +1305,12 @@ public final class KvartaFeedActivity extends BaseFragment {
                 .setMessage("Зберегти текст уривка у приватному локальному архіві на 30 днів? Без резервного копіювання та автоматичної синхронізації.")
                 .setNegativeButton("Скасувати",null).setPositiveButton("Зберегти",(d,w)->archivePost(ctx,p,state)).show();});
         export.setOnClickListener(v->{if(eligibleReader(p))shareText(ctx,p.channel,p.channel+" · "+postDate(p)+"\n\n"+p.text);});
-        dialog.setOnDismissListener(d->{readerGeneration++;stopReaderTts();closeLocalAi();});
+        activeReader=dialog;
+        dialog.setOnDismissListener(d->{if(activeReader==dialog)activeReader=null;readerGeneration++;stopReaderTts();closeLocalAi();});
         dialog.show();
     }
     private void openOriginal(FeedIndex.Post p) {
-        if (joinedChannel(p.channelId) == null) { notice = "Канал більше недоступний."; render(); return; }
+        if (!accountActive() || joinedChannel(p.channelId) == null) { notice = "Канал більше недоступний."; render(); return; }
         Bundle args = new Bundle(); args.putLong("chat_id", p.channelId); args.putInt("message_id", p.id);
         if (getMessagesController().checkCanOpenChat(args, this)) {
             cancelVisibleReads();
@@ -1268,6 +1326,7 @@ public final class KvartaFeedActivity extends BaseFragment {
     @Override public void onPause() {
         super.onPause();
         resumed = false;
+        if(activeReader!=null)activeReader.dismiss();
         stopReaderTts();closeLocalAi();
         cancelTranslation();
         scrollGesture = false;
@@ -1293,7 +1352,7 @@ public final class KvartaFeedActivity extends BaseFragment {
         }
     }
     @Override public void onFragmentDestroy() {
-        destroyed = true; stopReaderTts();closeLocalAi();cancelTranslation(); translated.clear(); translationSources.clear(); translationAttempted.clear(); stop(); index.clear(); displayed.clear(); pending.clear(); channels.clear(); media.clear(); olderOffsets.clear(); newestSeen.clear(); readSnapshot.clear(); timeouts.clear();
+        destroyed = true; if(activeReader!=null)activeReader.dismiss(); archive.clear(); stopReaderTts();closeLocalAi();cancelTranslation(); translated.clear(); translationSources.clear(); translationAttempted.clear(); stop(); index.clear(); displayed.clear(); pending.clear(); channels.clear(); media.clear(); olderOffsets.clear(); newestSeen.clear(); readSnapshot.clear(); timeouts.clear();
         super.onFragmentDestroy();
     }
     private class FeedAdapter extends BaseAdapter {

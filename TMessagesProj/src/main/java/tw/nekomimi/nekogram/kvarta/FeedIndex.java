@@ -99,6 +99,10 @@ public final class FeedIndex {
     public static boolean inPeriod(Post p,long now,long seconds) {
         return p.date<=now && (seconds<=0 || p.date>=now-seconds);
     }
+    /** Reject stale account slots, including logout/relogin with a different user ID. */
+    public static boolean sameOwner(int storedAccount,long storedUid,int account,long uid,boolean activated) {
+        return activated && storedAccount>=0 && storedUid>0 && storedAccount==account && storedUid==uid;
+    }
     public static boolean archiveEligible(Post p) {
         return !p.protectedContent && !p.text.trim().isEmpty() && p.text.length()<=ARCHIVE_TEXT_LIMIT+1
                 && !p.text.equals("Медіапублікація — відкрити оригінал");

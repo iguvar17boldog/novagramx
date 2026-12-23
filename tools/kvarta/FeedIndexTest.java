@@ -106,6 +106,11 @@ public class FeedIndexTest {
         try {new FeedIndex.Archived(protectedPost,now);throw new AssertionError("protected archive allowed");}
         catch(IllegalArgumentException expected){}
         check(!FeedIndex.archiveEligible(p(1,1,1,"Медіапублікація — відкрити оригінал")),"placeholder not archived");
-        System.out.println("KVARTA FeedIndex: R1.0 Beta assertions passed");
+        check(FeedIndex.sameOwner(0,999L,0,999L,true),"same active account slot and ID");
+        check(!FeedIndex.sameOwner(0,999L,0,1000L,true),"reused account slot rejected");
+        check(!FeedIndex.sameOwner(0,999L,1,999L,true),"different account slot rejected");
+        check(!FeedIndex.sameOwner(0,999L,0,999L,false),"logged out rejected");
+        check(!FeedIndex.sameOwner(-1,0L,-1,0L,true),"uninitialized identity rejected");
+        System.out.println("KVARTA FeedIndex: R1.0 RC assertions passed");
     }
 }

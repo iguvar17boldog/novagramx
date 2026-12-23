@@ -13,6 +13,7 @@ on:
       - kvarta/research-r0.7.1
       - kvarta/research-r1.0-alpha
       - kvarta/research-r1.0-beta
+      - kvarta/research-r1.0-rc
     paths-ignore:
       - '**.md'
       - '.github/**'
