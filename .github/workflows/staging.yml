@@ -8,6 +8,7 @@ on:
       - kvarta/research-r0.3
       - kvarta/research-r0.4
       - kvarta/research-r0.5
+      - kvarta/research-r0.6
     paths-ignore:
       - '**.md'
       - '.github/**'

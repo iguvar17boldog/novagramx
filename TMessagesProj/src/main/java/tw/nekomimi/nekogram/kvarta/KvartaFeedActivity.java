@@ -1,6 +1,9 @@
 package tw.nekomimi.nekogram.kvarta;
 
 import android.content.Context;
+import android.content.SharedPreferences;
+import android.app.AlertDialog;
+import android.text.TextUtils;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -94,7 +97,16 @@ public final class KvartaFeedActivity extends BaseFragment {
     private FeedAdapter adapter;
     private TextView status;
     private EditText search;
-    private Spinner folder;
+    private static final String[] TOPICS = {"Усі теми", "Research Intelligence", "Економіка", "Фінанси", "Технології", "Геополітика", "★ Обране"};
+    private static final int FAVOURITES = TOPICS.length - 1, BOOKMARK_LIMIT = 1000;
+    private final Map<String,FeedIndex.Bookmark> bookmarks = new HashMap<>();
+    private final Set<String> bookmarkPlaceholders = new HashSet<>();
+    private final Set<Long> topicMembers = new HashSet<>();
+    private SharedPreferences prefs;
+    private int lastTopic, lastFolder;
+    private Spinner folder, topic;
+    private Button editTopic;
+    private CheckBox compact;
     private CheckBox unread;
     private Button refresh, more;
     private boolean active, destroyed, partial;
@@ -105,7 +117,13 @@ public final class KvartaFeedActivity extends BaseFragment {
     private boolean valid(int token) { return !destroyed && active && token == generation && getUserConfig().isClientActivated(); }
 
     @Override public View createView(Context context) {
-        actionBar.setTitle("KVARTA Feed R0.5");
+        actionBar.setTitle("KVARTA Feed R0.6");
+        prefs = context.getSharedPreferences("kvarta_feed_v06_" + getCurrentAccount() + "_" + getUserConfig().getClientUserId(), Context.MODE_PRIVATE);
+        bookmarks.clear();
+        for (String value : prefs.getStringSet("bookmarks", Collections.emptySet())) {
+            FeedIndex.Bookmark b = FeedIndex.Bookmark.parse(value);
+            if (b != null && bookmarks.size() < BOOKMARK_LIMIT) bookmarks.put(b.key(), b);
+        }
         actionBar.setBackButtonImage(R.drawable.ic_ab_back);
         actionBar.setActionBarMenuOnItemClick(new ActionBar.ActionBarMenuOnItemClick() {
             @Override public void onItemClick(int id) { if (id == -1) finishFragment(); }
@@ -122,6 +140,22 @@ public final class KvartaFeedActivity extends BaseFragment {
         folder.setBackgroundTintList(ColorStateList.valueOf(accent()));
         folder.setContentDescription("Папка каналів");
         controls.addView(folder, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout topicRow = new LinearLayout(context);
+        topicRow.setGravity(Gravity.CENTER_VERTICAL);
+        topic = new Spinner(context);
+        topic.setContentDescription("Тематична стрічка");
+        topic.setBackgroundTintList(ColorStateList.valueOf(accent()));
+        topic.setPopupBackgroundDrawable(new ColorDrawable(Theme.getColor(Theme.key_windowBackgroundWhite)));
+        topic.setAdapter(spinnerAdapter(context, Arrays.asList(TOPICS)));
+        topicRow.addView(topic, new LinearLayout.LayoutParams(0, -2, 1f));
+        editTopic = new Button(context); editTopic.setText("Канали теми");
+        styleButton(editTopic); editTopic.setAllCaps(false);
+        topicRow.addView(editTopic, new LinearLayout.LayoutParams(-2, dp(40)));
+        controls.addView(topicRow);
+        int savedTopic = Math.max(0, Math.min(FAVOURITES, prefs.getInt("topic", 0)));
+        lastTopic = savedTopic; lastFolder = 0;
+        topic.setSelection(savedTopic);
+        loadTopic(savedTopic);
         search = new EditText(context);
         search.setSingleLine(true);
         search.setHint("Пошук за каналом або текстом");
@@ -136,7 +170,15 @@ public final class KvartaFeedActivity extends BaseFragment {
         unread.setTextColor(foreground());
         unread.setButtonTintList(ColorStateList.valueOf(accent()));
         unread.setTextSize(14);
-        controls.addView(unread);
+        LinearLayout options = new LinearLayout(context);
+        options.setGravity(Gravity.CENTER_VERTICAL);
+        options.addView(unread, new LinearLayout.LayoutParams(0, -2, 1f));
+        compact = new CheckBox(context); compact.setText("Компактно");
+        compact.setTextSize(14); compact.setTextColor(foreground());
+        compact.setButtonTintList(ColorStateList.valueOf(accent()));
+        compact.setChecked(prefs.getBoolean("compact", false));
+        options.addView(compact, new LinearLayout.LayoutParams(-2, -2));
+        controls.addView(options);
         LinearLayout buttons = new LinearLayout(context);
         refresh = new Button(context); refresh.setText("Оновити");
         more = new Button(context); more.setText("Старіші");
@@ -181,14 +223,31 @@ public final class KvartaFeedActivity extends BaseFragment {
         list.setOnItemClickListener((parent, view, position, id) -> {
             if (position >= 0 && position < displayed.size()) openOriginal(displayed.get(position));
         });
+        list.setOnItemLongClickListener((parent, view, position, id) -> {
+            if (position >= 0 && position < displayed.size()) toggleBookmark(displayed.get(position));
+            return true;
+        });
+        topic.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            public void onItemSelected(AdapterView<?> p, View v, int pos, long id) {
+                if (pos != lastTopic) resetReadGesture();
+                lastTopic = pos; loadTopic(pos);
+                prefs.edit().putInt("topic", pos).apply();
+                prioritizePending(); render();
+            }
+            public void onNothingSelected(AdapterView<?> p) {}
+        });
+        editTopic.setOnClickListener(v -> editCurrentTopic(context));
+        compact.setOnCheckedChangeListener((v, checked) -> {
+            resetReadGesture(); prefs.edit().putBoolean("compact", checked).apply(); render();
+        });
         search.addTextChangedListener(new TextWatcher() {
             public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
-            public void onTextChanged(CharSequence s, int start, int before, int count) { render(); }
+            public void onTextChanged(CharSequence s, int start, int before, int count) { resetReadGesture(); render(); }
             public void afterTextChanged(Editable s) {}
         });
-        unread.setOnCheckedChangeListener((v, checked) -> render());
+        unread.setOnCheckedChangeListener((v, checked) -> { resetReadGesture(); render(); });
         folder.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
-            public void onItemSelected(AdapterView<?> p, View v, int pos, long id) { prioritizePending(); render(); }
+            public void onItemSelected(AdapterView<?> p, View v, int pos, long id) { if (pos != lastFolder) resetReadGesture(); lastFolder = pos; prioritizePending(); render(); }
             public void onNothingSelected(AdapterView<?> p) {}
         });
         refresh.setOnClickListener(v -> requestRefresh());
@@ -223,6 +282,10 @@ public final class KvartaFeedActivity extends BaseFragment {
             if (f.id == 0 || f.locked || f.name == null || f.name.trim().isEmpty()) continue;
             filters.add(f); names.add(f.name);
         }
+        folder.setPopupBackgroundDrawable(new ColorDrawable(Theme.getColor(Theme.key_windowBackgroundWhite)));
+        folder.setAdapter(spinnerAdapter(ctx, names));
+    }
+    private ArrayAdapter<String> spinnerAdapter(Context ctx, List<String> names) {
         ArrayAdapter<String> a = new ArrayAdapter<String>(ctx, android.R.layout.simple_spinner_item, names) {
             @Override public View getView(int position, View convert, ViewGroup parent) {
                 TextView t = (TextView) super.getView(position, convert, parent);
@@ -236,8 +299,74 @@ public final class KvartaFeedActivity extends BaseFragment {
             }
         };
         a.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-        folder.setPopupBackgroundDrawable(new ColorDrawable(Theme.getColor(Theme.key_windowBackgroundWhite)));
-        folder.setAdapter(a);
+        return a;
+    }
+    private int selectedTopic() { return topic == null ? 0 : Math.max(0, topic.getSelectedItemPosition()); }
+    private boolean favourites() { return selectedTopic() == FAVOURITES; }
+    private void resetReadGesture() {
+        cancelVisibleReads();
+        handler.removeCallbacks(captureInitialRead);
+        scrollGesture = false;
+        initialReadArmed = true;
+    }
+    private void loadTopic(int selected) {
+        topicMembers.clear();
+        if (selected > 0 && selected < FAVOURITES)
+            for (String entry : prefs.getStringSet("topic_" + selected, Collections.emptySet()))
+                try { long id = Long.parseLong(entry); if (id > 0) topicMembers.add(id); } catch (NumberFormatException ignored) {}
+    }
+    private AlertDialog.Builder dialogBuilder(Context ctx) {
+        int bg = Theme.getColor(Theme.key_windowBackgroundWhite);
+        boolean dark = Color.red(bg) + Color.green(bg) + Color.blue(bg) < 384;
+        return new AlertDialog.Builder(ctx, dark ? android.R.style.Theme_DeviceDefault_Dialog_Alert : android.R.style.Theme_DeviceDefault_Light_Dialog_Alert);
+    }
+    private void editCurrentTopic(Context ctx) {
+        resetReadGesture();
+        int selected = selectedTopic();
+        if (selected == FAVOURITES) {
+            dialogBuilder(ctx).setTitle("Очистити обране?")
+                .setMessage("Видаляться лише локальні закладки, не дописи Telegram.")
+                .setNegativeButton("Скасувати", null)
+                .setPositiveButton("Очистити", (d,w) -> { bookmarks.clear(); saveBookmarks(); render(); }).show();
+            return;
+        }
+        if (selected == 0) return;
+        List<Long> ids = new ArrayList<>(channels);
+        ids.removeIf(id -> joinedChannel(id) == null);
+        ids.sort((a,b) -> String.CASE_INSENSITIVE_ORDER.compare(joinedChannel(a).title, joinedChannel(b).title));
+        String[] names = new String[ids.size()];
+        boolean[] checked = new boolean[ids.size()];
+        Set<Long> draft = new HashSet<>(topicMembers);
+        for (int i=0;i<ids.size();i++) {
+            names[i] = joinedChannel(ids.get(i)).title; checked[i] = draft.contains(ids.get(i));
+        }
+        if (ids.isEmpty()) { Toast.makeText(ctx, "Спочатку оновіть список каналів", Toast.LENGTH_SHORT).show(); return; }
+        dialogBuilder(ctx).setTitle(TOPICS[selected])
+            .setMultiChoiceItems(names, checked, (d,which,on) -> { if (on) draft.add(ids.get(which)); else draft.remove(ids.get(which)); })
+            .setNegativeButton("Скасувати", null)
+            .setPositiveButton("Зберегти", (d,w) -> {
+                Set<String> values = new HashSet<>();
+                for (long id : draft) values.add(Long.toString(id));
+                prefs.edit().putStringSet("topic_" + selected, values).apply();
+                if (selectedTopic() == selected) { loadTopic(selected); prioritizePending(); render(); }
+            }).show();
+    }
+    private void saveBookmarks() {
+        Set<String> values = new HashSet<>();
+        for (FeedIndex.Bookmark b : bookmarks.values()) values.add(b.encode());
+        prefs.edit().putStringSet("bookmarks", values).apply();
+    }
+    private void toggleBookmark(FeedIndex.Post p) {
+        resetReadGesture();
+        if (bookmarks.remove(p.key()) == null) {
+            TLRPC.Chat c = joinedChannel(p.channelId);
+            if (p.protectedContent || c == null || c.noforwards) return;
+            if (bookmarks.size() >= BOOKMARK_LIMIT) {
+                Toast.makeText(list.getContext(), "Ліміт обраного: " + BOOKMARK_LIMIT, Toast.LENGTH_SHORT).show(); return;
+            }
+            bookmarks.put(p.key(), new FeedIndex.Bookmark(p.channelId,p.id,p.date));
+        }
+        saveBookmarks(); render();
     }
     private TLRPC.Chat joinedChannel(long id) {
         TLRPC.Chat c = getMessagesController().getChat(id);
@@ -323,12 +452,12 @@ public final class KvartaFeedActivity extends BaseFragment {
     }
     private void captureReadCandidates() {
         cancelVisibleReads();
-        if (!mayMarkRead() || scrollState != AbsListView.OnScrollListener.SCROLL_STATE_IDLE) return;
+        if (favourites() || !mayMarkRead() || scrollState != AbsListView.OnScrollListener.SCROLL_STATE_IDLE) return;
         readCandidates.addAll(visibleReadKeys());
         if (!readCandidates.isEmpty()) handler.postDelayed(finishReadDwell, READ_DWELL_MS);
     }
     private void confirmVisibleReads() {
-        if (!mayMarkRead() || scrollState != AbsListView.OnScrollListener.SCROLL_STATE_IDLE) {
+        if (favourites() || !mayMarkRead() || scrollState != AbsListView.OnScrollListener.SCROLL_STATE_IDLE) {
             cancelVisibleReads(); return;
         }
         Set<String> visible = visibleReadKeys();
@@ -371,7 +500,7 @@ public final class KvartaFeedActivity extends BaseFragment {
         if (folder == null || pending.size() < 2) return;
         // The first queued item belongs to an in-flight history request, if any.
         Set<Long> preferred = new HashSet<>();
-        for (long id : pending) if (inSelectedFolder(id)) preferred.add(id);
+        for (long id : pending) if (inSelectedFolder(id) && (favourites() || FeedIndex.inTopic(selectedTopic(), topicMembers, id))) preferred.add(id);
         FeedIndex.prioritize(pending, activeRequest != 0, preferred);
     }
     private void continuePending() {
@@ -537,6 +666,12 @@ public final class KvartaFeedActivity extends BaseFragment {
         String anchor = first > 0 && first < displayed.size() ? displayed.get(first).key() : null;
         int top = list.getChildCount() > 0 ? list.getChildAt(0).getTop() : 0;
         displayed.clear();
+        bookmarkPlaceholders.clear();
+        boolean fav = favourites();
+        editTopic.setText(fav ? "Очистити" : "Канали теми");
+        editTopic.setEnabled(selectedTopic() > 0);
+        unread.setEnabled(!fav);
+        folder.setEnabled(!fav);
         Set<String> retained = new HashSet<>();
         for (FeedIndex.Post p : index.sorted()) {
             TLRPC.Chat c = joinedChannel(p.channelId);
@@ -551,14 +686,31 @@ public final class KvartaFeedActivity extends BaseFragment {
             if (chat == null) continue;
             TLRPC.Dialog d = getMessagesController().getDialog(-p.channelId);
             if (d == null) continue;
-            if (filter != null && !filter.includesDialog(getAccountInstance(), -p.channelId, d)) continue;
-            if (unread.isChecked() && p.id <= readMax(p.channelId)) continue;
+            if (fav) {
+                if (!bookmarks.containsKey(p.key()) || p.protectedContent || chat.noforwards) continue;
+            } else {
+                if (!FeedIndex.inTopic(selectedTopic(), topicMembers, p.channelId)) continue;
+                if (filter != null && !filter.includesDialog(getAccountInstance(), -p.channelId, d)) continue;
+                if (unread.isChecked() && p.id <= readMax(p.channelId)) continue;
+            }
             FeedIndex.Post visible = chat.noforwards && !p.protectedContent
                 ? new FeedIndex.Post(p.channelId, p.id, p.date, p.channel, "", true) : p;
             if (FeedIndex.matches(visible, query)) displayed.add(visible);
         }
+        if (fav) {
+            for (FeedIndex.Bookmark b : bookmarks.values()) {
+                if (index.contains(b.key())) continue;
+                TLRPC.Chat chat = joinedChannel(b.channelId);
+                if (chat == null || chat.noforwards || getMessagesController().getDialog(-b.channelId) == null) continue;
+                FeedIndex.Post placeholder = new FeedIndex.Post(b.channelId,b.id,b.date,chat.title,"Збережене посилання — відкрийте оригінал",false);
+                if (FeedIndex.matches(placeholder,query)) {
+                    bookmarkPlaceholders.add(b.key()); displayed.add(placeholder);
+                }
+            }
+            displayed.sort(FeedIndex.ORDER);
+        }
         adapter.notifyDataSetChanged();
-        if (resumed && !initialReadArmed && !active && pending.isEmpty() && !displayed.isEmpty()) {
+        if (!fav && resumed && !initialReadArmed && !active && pending.isEmpty() && !displayed.isEmpty()) {
             initialReadArmed = true;
             handler.postDelayed(captureInitialRead, 350);
         }
@@ -576,7 +728,7 @@ public final class KvartaFeedActivity extends BaseFragment {
         more.setAlpha(more.isEnabled() ? 1f : .5f);
         refresh.setAlpha(refresh.isEnabled() ? 1f : .5f);
         status.setText(channels.size() + " каналів · " + displayed.size() + " дописів" + (totalQueued > 0 ? " · опрацьовано " + (totalQueued - pending.size()) + "/" + totalQueued : "") + (protectedSkipped > 0 ? " · захищені " + protectedSkipped : "") + (failures > 0 ? " · помилки: " + failures : "")
-            + (partial ? "\nСписок каналів може бути неповним — повторіть оновлення." : "") + "\n" + notice + (!NekoConfig.sendReadMessagePackets.Bool() || getMessagesController().ignoreSetOnline ? "\nАвтоматичне читання призупинено: режим приватності." : "") + (!active && pending.isEmpty() && displayed.isEmpty() && unread.isChecked() ? "\nНемає непрочитаних у завантаженій частині. Зніміть прапорець, щоб побачити всі." : ""));
+            + (partial ? "\nСписок каналів може бути неповним — повторіть оновлення." : "") + "\n" + notice + (!NekoConfig.sendReadMessagePackets.Bool() || getMessagesController().ignoreSetOnline ? "\nАвтоматичне читання призупинено: режим приватності." : "") + (!active && pending.isEmpty() && displayed.isEmpty() && !fav && unread.isChecked() && (selectedTopic() == 0 || !topicMembers.isEmpty()) ? "\nНемає непрочитаних у завантаженій частині. Зніміть прапорець, щоб побачити всі." : "") + (fav && displayed.isEmpty() ? "\nОбране порожнє або канали недоступні. Натисніть ☆ біля допису, щоб зберегти." : "") + (!fav && selectedTopic() > 0 && topicMembers.isEmpty() ? "\nВиберіть канали цієї теми." : ""));
     }
     private void openOriginal(FeedIndex.Post p) {
         if (joinedChannel(p.channelId) == null) { notice = "Канал більше недоступний."; render(); return; }
@@ -584,7 +736,7 @@ public final class KvartaFeedActivity extends BaseFragment {
         if (getMessagesController().checkCanOpenChat(args, this)) {
             cancelVisibleReads();
             handler.removeCallbacks(captureInitialRead);
-            markViewed(p);
+            if (!bookmarkPlaceholders.contains(p.key())) markViewed(p);
             ChatActivity chat = new ChatActivity(args); chat.setCurrentAccount(getCurrentAccount()); presentFragment(chat);
         }
     }
@@ -638,6 +790,10 @@ public final class KvartaFeedActivity extends BaseFragment {
                 heading.setTypeface(null, android.graphics.Typeface.BOLD);
                 LinearLayout.LayoutParams hp = new LinearLayout.LayoutParams(0, -2, 1f); hp.leftMargin = dp(8);
                 header.addView(heading, hp);
+                TextView star = new TextView(ctx); star.setTextSize(22); star.setGravity(Gravity.CENTER);
+                star.setFocusable(false);
+                header.addView(star,new LinearLayout.LayoutParams(dp(44),dp(44)));
+                row.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
                 TextView body = new TextView(ctx); body.setTextSize(15); body.setPadding(0, dp(6), 0, 0);
                 BackupImageView preview = new BackupImageView(ctx); preview.setRoundRadius(dp(8));
                 preview.setContentDescription("Медіа — відкрийте оригінал");
@@ -649,20 +805,35 @@ public final class KvartaFeedActivity extends BaseFragment {
             LinearLayout header = (LinearLayout)row.getChildAt(0);
             BackupImageView avatar = (BackupImageView)header.getChildAt(0), preview = (BackupImageView) row.getChildAt(2);
             TextView heading = (TextView)header.getChildAt(1), body = (TextView)row.getChildAt(1);
+            TextView star = (TextView)header.getChildAt(2);
+            boolean dense = compact.isChecked();
+            row.setPadding(dp(14),dp(dense ? 4 : 10),dp(14),dp(dense ? 4 : 10));
+            int avatarSize = dp(dense ? 26 : 32);
+            avatar.getLayoutParams().width = avatarSize; avatar.getLayoutParams().height = avatarSize;
+            avatar.setRoundRadius(avatarSize / 2);
+            body.setTextSize(dense ? 14 : 15);
+            body.setMaxLines(dense ? 4 : Integer.MAX_VALUE);
+            body.setEllipsize(dense ? TextUtils.TruncateAt.END : null);
+            body.setPadding(0,dp(dense ? 2 : 6),0,0);
             heading.setTextColor(accent()); body.setTextColor(foreground());
             String date = new SimpleDateFormat("dd.MM · HH:mm", new Locale("uk","UA")).format(new Date(p.date * 1000L));
             TLRPC.Dialog dialog = getMessagesController().getDialog(-p.channelId);
             boolean isUnread = dialog != null && p.id > readMax(p.channelId);
             heading.setText((isUnread ? "● " : "") + p.channel + " · " + date);
             TLRPC.Chat c = joinedChannel(p.channelId);
+            boolean saved = bookmarks.containsKey(p.key());
+            star.setText(saved ? "★" : "☆"); star.setTextColor(saved ? accent() : muted());
+            star.setContentDescription(saved ? "Вилучити з обраного" : "Додати до обраного");
+            star.setVisibility(saved || (c != null && !c.noforwards && !p.protectedContent) ? View.VISIBLE : View.INVISIBLE);
+            star.setOnClickListener(v -> toggleBookmark(p));
             avatar.clearImage();
             if (c != null) {
                 AvatarDrawable initials = new AvatarDrawable(); initials.setInfo(getCurrentAccount(), c);
                 avatar.getImageReceiver().setCurrentAccount(getCurrentAccount()); avatar.setForUserOrChat(c, initials);
             }
             preview.clearImage(); preview.setVisibility(View.GONE);
-            MediaPreview m = c == null || c.noforwards || p.protectedContent ? null : media.get(p.key());
-            if (m != null && m.location != null) {
+            MediaPreview m = c == null || c.noforwards || p.protectedContent || bookmarkPlaceholders.contains(p.key()) ? null : media.get(p.key());
+            if (!dense && m != null && m.location != null) {
                 preview.getImageReceiver().setCurrentAccount(getCurrentAccount());
                 preview.setImage(m.location, "320_140", (android.graphics.drawable.Drawable)null, m.parent);
                 preview.setVisibility(View.VISIBLE);

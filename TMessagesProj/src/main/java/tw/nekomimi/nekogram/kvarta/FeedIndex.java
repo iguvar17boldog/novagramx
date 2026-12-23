@@ -19,10 +19,31 @@ public final class FeedIndex {
         }
         public String key() { return channelId + ":" + id; }
     }
-    private static final Comparator<Post> ORDER = Comparator
+    public static final Comparator<Post> ORDER = Comparator
             .comparingInt((Post p) -> p.date).reversed()
             .thenComparing(Comparator.comparingLong((Post p) -> p.channelId).reversed())
             .thenComparing(Comparator.comparingInt((Post p) -> p.id).reversed());
+    /** Only message identity and timestamp are saved, never message content. */
+    public static final class Bookmark {
+        public final long channelId;
+        public final int id, date;
+        public Bookmark(long channelId, int id, int date) {
+            if (channelId <= 0 || id <= 0 || date <= 0) throw new IllegalArgumentException("Invalid bookmark");
+            this.channelId = channelId; this.id = id; this.date = date;
+        }
+        public String key() { return channelId + ":" + id; }
+        public String encode() { return key() + ":" + date; }
+        public static Bookmark parse(String value) {
+            try {
+                String[] parts = value.split(":", -1);
+                if (parts.length != 3) return null;
+                return new Bookmark(Long.parseLong(parts[0]), Integer.parseInt(parts[1]), Integer.parseInt(parts[2]));
+            } catch (RuntimeException invalid) { return null; }
+        }
+    }
+    public static boolean inTopic(int topic, Set<Long> members, long channelId) {
+        return topic == 0 || members.contains(channelId);
+    }
     private final Map<String, Post> posts = new HashMap<>();
     public boolean contains(String key) { return posts.containsKey(key); }
     public void clear() { posts.clear(); }

@@ -60,6 +60,15 @@ public class FeedIndexTest {
         check(FeedIndex.refreshCursor(20, 50, 60, true)==60, "gap reopens older cursor");
         check(FeedIndex.refreshCursor(20, 50, 45, true)==20, "overlapping refresh preserves cursor");
         check(FeedIndex.refreshCursor(20, 50, 45, false)==0, "short page exhausted");
-        System.out.println("KVARTA FeedIndex: R0.5 assertions passed");
+        FeedIndex.Bookmark mark = new FeedIndex.Bookmark(9999999999L,42,1700000000);
+        FeedIndex.Bookmark parsed = FeedIndex.Bookmark.parse(mark.encode());
+        check(parsed != null && parsed.key().equals(mark.key()) && parsed.date == mark.date, "bookmark roundtrip; 64-bit channel ID");
+        check(FeedIndex.Bookmark.parse("1:2:0") == null && FeedIndex.Bookmark.parse("1:2:3:4") == null
+                && FeedIndex.Bookmark.parse("invalid") == null && FeedIndex.Bookmark.parse(null) == null, "malformed bookmarks rejected");
+        check(!mark.encode().contains("Channel"), "only numeric identity persisted");
+        check(FeedIndex.inTopic(0, Collections.emptySet(), 5L), "all topics unfiltered");
+        check(!FeedIndex.inTopic(1, Collections.emptySet(), 5L), "empty topic does not leak other channels");
+        check(FeedIndex.inTopic(1, Collections.singleton(5L), 5L) && !FeedIndex.inTopic(1, Collections.singleton(5L), 6L), "explicit membership");
+        System.out.println("KVARTA FeedIndex: R0.6 assertions passed");
     }
 }
