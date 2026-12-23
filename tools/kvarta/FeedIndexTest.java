@@ -96,6 +96,16 @@ public class FeedIndexTest {
         check(FeedIndex.deduplicate(Arrays.asList(p(1,1,100,longText),p(1,2,110,longText)),Collections.emptySet()).size()==2,"same-channel repeated update kept");
         check(FeedIndex.normalizedDuplicateText(new FeedIndex.Post(1,1,1,"Protected",longText,true)).isEmpty(),"protected excluded from dedup");
         check(FeedIndex.excerpt("abcdef",3).equals("abc…"),"excerpt bounded");
-        System.out.println("KVARTA FeedIndex: R1.0 Alpha assertions passed");
+        long now=2000000L;
+        check(FeedIndex.inPeriod(p(1,1,(int)(now-86400),"a"),now,86400),"24 hour boundary included");
+        check(!FeedIndex.inPeriod(p(1,1,(int)(now-86401),"a"),now,86400),"outside 24 hour window");
+        check(!FeedIndex.inPeriod(p(1,1,(int)(now+1),"a"),now,0),"future messages excluded");
+        FeedIndex.Archived archived=new FeedIndex.Archived(p(1,1,10,"preview"),now);
+        check(archived.validAt(now+FeedIndex.ARCHIVE_TTL),"expiry boundary");
+        check(!archived.validAt(now+FeedIndex.ARCHIVE_TTL+1)&&!archived.validAt(now-1),"expired and future archive excluded");
+        try {new FeedIndex.Archived(protectedPost,now);throw new AssertionError("protected archive allowed");}
+        catch(IllegalArgumentException expected){}
+        check(!FeedIndex.archiveEligible(p(1,1,1,"Медіапублікація — відкрити оригінал")),"placeholder not archived");
+        System.out.println("KVARTA FeedIndex: R1.0 Beta assertions passed");
     }
 }

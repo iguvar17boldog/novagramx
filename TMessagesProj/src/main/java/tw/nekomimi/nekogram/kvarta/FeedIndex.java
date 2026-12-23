@@ -94,6 +94,25 @@ public final class FeedIndex {
         }
         return result;
     }
+    public static final int ARCHIVE_LIMIT=100, ARCHIVE_TEXT_LIMIT=1200;
+    public static final long ARCHIVE_TTL=30L*86400L;
+    public static boolean inPeriod(Post p,long now,long seconds) {
+        return p.date<=now && (seconds<=0 || p.date>=now-seconds);
+    }
+    public static boolean archiveEligible(Post p) {
+        return !p.protectedContent && !p.text.trim().isEmpty() && p.text.length()<=ARCHIVE_TEXT_LIMIT+1
+                && !p.text.equals("Медіапублікація — відкрити оригінал");
+    }
+    public static final class Archived {
+        public final Post post;
+        public final long savedAt;
+        public Archived(Post post,long savedAt) {
+            if(!archiveEligible(post)||savedAt<=0)throw new IllegalArgumentException("Invalid archive");
+            this.post=post;this.savedAt=savedAt;
+        }
+        public boolean validAt(long now) {return savedAt<=now && now-savedAt<=ARCHIVE_TTL;}
+    }
+    public Post get(String key) {return posts.get(key);}
     public static String excerpt(String value, int limit) {
         if (value == null || limit <= 0) return "";
         String compact = value.replaceAll("[\\s\\p{Zs}]+", " ").trim();

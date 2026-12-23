@@ -10,6 +10,9 @@ import org.json.JSONArray;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.io.InputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import android.util.AtomicFile;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import android.content.SharedPreferences;
@@ -87,8 +90,8 @@ public final class KvartaFeedActivity extends BaseFragment {
             if (!resumed || destroyed) return;
             if (!active && !pending.isEmpty()) scheduleContinuation(0);
             else if (!active && SystemClock.elapsedRealtime() >= cooldownUntil
-                    && SystemClock.elapsedRealtime() - lastRefresh >= AUTO_MS) startRefresh();
-            handler.postDelayed(this, AUTO_MS);
+                    && SystemClock.elapsedRealtime() - lastRefresh >= refreshInterval()) startRefresh();
+            handler.postDelayed(this, refreshInterval());
         }
     };
     private static final class MediaPreview {
@@ -119,7 +122,12 @@ public final class KvartaFeedActivity extends BaseFragment {
     private Button editTopic, smart;
     private final Set<Long> priorityChannels = new HashSet<>();
     private Set<String> watchTerms = Collections.emptySet();
-    private boolean priorityFirst, hideAds, onlyWatch, autoTranslate, dedupe, readerMode;
+    private boolean priorityFirst, hideAds, onlyWatch, autoTranslate, dedupe, readerMode, ecoMode;
+    private final Map<String,FeedIndex.Archived> archive=new LinkedHashMap<>();
+    private AtomicFile archiveFile;
+    private static final int ARCHIVE_MAX_BYTES=1024*1024;
+    private long watchSince;
+    private int recentMatches;
     private int aiPort=8080, readerGeneration, ttsGeneration;
     private TextToSpeech readerTts;
     private volatile int localAiToken;
@@ -139,11 +147,12 @@ public final class KvartaFeedActivity extends BaseFragment {
     private int generation, activeRequest, scanned, failures, batchRemaining, folderPage, protectedSkipped;
     private long cooldownUntil;
     private String notice = "";
+    private long refreshInterval() { return ecoMode ? 600000L : AUTO_MS; }
     private int dp(int n) { return AndroidUtilities.dp(n); }
     private boolean valid(int token) { return !destroyed && active && token == generation && getUserConfig().isClientActivated(); }
 
     @Override public View createView(Context context) {
-        actionBar.setTitle("KVARTA Feed R1.0 Alpha");
+        actionBar.setTitle("KVARTA Feed R1.0 Beta");
         prefs = context.getSharedPreferences("kvarta_feed_v06_" + getCurrentAccount() + "_" + getUserConfig().getClientUserId(), Context.MODE_PRIVATE);
         priorityChannels.clear();
         for (String entry : prefs.getStringSet("priority_channels", Collections.emptySet()))
@@ -153,6 +162,11 @@ public final class KvartaFeedActivity extends BaseFragment {
         hideAds = prefs.getBoolean("hide_ads", false);
         dedupe = prefs.getBoolean("dedupe_exact", false);
         readerMode = prefs.getBoolean("reader_mode", false);
+        ecoMode = prefs.getBoolean("eco_mode",false);
+        watchSince=System.currentTimeMillis()/1000L;
+        archiveFile=new AtomicFile(new File(context.getNoBackupFilesDir(),
+                "kvarta_archive_"+getCurrentAccount()+"_"+getUserConfig().getClientUserId()+".json"));
+        loadArchive();
         aiPort = Math.max(1024, Math.min(65535,prefs.getInt("local_ai_port",8080)));
         onlyWatch = prefs.getBoolean("only_watch", false);
         priorityFirst = prefs.getBoolean("priority_first", false);
@@ -396,10 +410,17 @@ public final class KvartaFeedActivity extends BaseFragment {
         CheckBox translate=menuCheck(ctx,wrap,"Автопереклад українською",autoTranslate);
         CheckBox duplicates=menuCheck(ctx,wrap,"Приховувати дублікати",dedupe);
         CheckBox readMode=menuCheck(ctx,wrap,"Режим читання",readerMode);
+        CheckBox economy=menuCheck(ctx,wrap,"Економія ресурсів",ecoMode);
         TextView intelligence=menuLink(ctx,wrap,"KVARTA Intelligence Centre");
         AlertDialog dialog=dialogBuilder(ctx).setTitle("Розумна стрічка").setView(scroll).setPositiveButton("Готово",null).create();
         duplicates.setOnCheckedChangeListener((v,on)->{dedupe=on;prefs.edit().putBoolean("dedupe_exact",on).apply();resetReadGesture();render();});
         readMode.setOnCheckedChangeListener((v,on)->{readerMode=on;prefs.edit().putBoolean("reader_mode",on).apply();resetReadGesture();});
+        economy.setOnCheckedChangeListener((v,on)->{
+            ecoMode=on;prefs.edit().putBoolean("eco_mode",on).apply();resetReadGesture();
+            handler.removeCallbacks(autoRefresh);if(resumed)handler.postDelayed(autoRefresh,refreshInterval());
+            if(on)cancelTranslation();else if(autoTranslate&&resumed)handler.postDelayed(translationTick,700);
+            render();
+        });
         intelligence.setOnClickListener(v->{dialog.dismiss();openIntelligence(ctx);});
         ads.setOnCheckedChangeListener((v,on)->{hideAds=on; prefs.edit().putBoolean("hide_ads",on).apply(); resetReadGesture(); render();});
         watch.setOnCheckedChangeListener((v,on)->{onlyWatch=on; prefs.edit().putBoolean("only_watch",on).apply(); resetReadGesture(); render();});
@@ -428,7 +449,7 @@ public final class KvartaFeedActivity extends BaseFragment {
             .setView(wrap).setNegativeButton("Скасувати",null)
             .setPositiveButton("Зберегти",(d,w)->{
                 String raw=edit.getText().toString();
-                watchInput=raw; watchTerms=FeedIndex.keywords(raw); prefs.edit().putString("watch_words",raw).apply();
+                watchInput=raw; watchTerms=FeedIndex.keywords(raw); watchSince=System.currentTimeMillis()/1000L; prefs.edit().putString("watch_words",raw).apply();
                 resetReadGesture(); render();
             }).show();
     }
@@ -463,12 +484,12 @@ public final class KvartaFeedActivity extends BaseFragment {
         if(translatingRequest!=0) { getConnectionsManager().cancelRequest(translatingRequest,true); translatingRequest=0; }
     }
     private boolean translationAllowed() {
-        return autoTranslate && resumed && !destroyed && getUserConfig().isClientActivated()
+        return autoTranslate && !ecoMode && resumed && !destroyed && getUserConfig().isClientActivated()
                 && NekoConfig.sendReadMessagePackets.Bool() && !getMessagesController().ignoreSetOnline;
     }
     private void translateVisible() {
         handler.removeCallbacks(translationTick);
-        if (!autoTranslate || !resumed || destroyed) return;
+        if (!autoTranslate || ecoMode || !resumed || destroyed) return;
         handler.postDelayed(translationTick,2500);
         if (!translationAllowed() || translatingRequest!=0 || active || translationCount>=TRANSLATION_LIMIT
                 || scrollState!=AbsListView.OnScrollListener.SCROLL_STATE_IDLE
@@ -874,18 +895,23 @@ public final class KvartaFeedActivity extends BaseFragment {
         editTopic.setEnabled(selectedTopic() > 0);
         unread.setEnabled(!fav);
         folder.setEnabled(!fav);
+        List<FeedIndex.Post> indexSnapshot=index.sorted();
         Set<String> retained = new HashSet<>();
-        for (FeedIndex.Post p : index.sorted()) {
+        for (FeedIndex.Post p : indexSnapshot) {
             TLRPC.Chat c = joinedChannel(p.channelId);
             if (!p.protectedContent && c != null && !c.noforwards) retained.add(p.key());
         }
         media.keySet().retainAll(retained);
         translated.keySet().retainAll(retained); translationSources.keySet().retainAll(retained); translationAttempted.retainAll(retained);
         int hiddenCount=0, matchesCount=0;
+        recentMatches=0;
+        for(FeedIndex.Post p:indexSnapshot)if(p.date>=watchSince&&eligibleReader(p)&&FeedIndex.keywordMatch(p,watchTerms))recentMatches++;
+        // Purge on known protection changes, without assuming a missing cache means a subscription was lost.
+        purgeArchive();
         int selected = folder.getSelectedItemPosition() - 1;
         MessagesController.DialogFilter filter = selected >= 0 && selected < filters.size() ? filters.get(selected) : null;
         String query = search.getText().toString();
-        for (FeedIndex.Post p : index.sorted()) {
+        for (FeedIndex.Post p : indexSnapshot) {
             TLRPC.Chat chat = joinedChannel(p.channelId);
             if (chat == null) continue;
             TLRPC.Dialog d = getMessagesController().getDialog(-p.channelId);
@@ -940,14 +966,16 @@ public final class KvartaFeedActivity extends BaseFragment {
         boolean hasOlder = false;
         for (int cursor : olderOffsets.values()) if (cursor > 0) { hasOlder = true; break; }
         more.setText(!pending.isEmpty() ? "Продовжити" : "Старіші");
-        more.setEnabled(!active && (!pending.isEmpty() || (hasOlder && index.sorted().size() < FeedIndex.MAX_POSTS)));
+        more.setEnabled(!active && (!pending.isEmpty() || (hasOlder && indexSnapshot.size() < FeedIndex.MAX_POSTS)));
         more.setAlpha(more.isEnabled() ? 1f : .5f);
         refresh.setAlpha(refresh.isEnabled() ? 1f : .5f);
         String smartStatus = (!fav && dedupe ? " · дублікати: "+duplicateCount : "")
                 + (!fav && hideAds ? " · реклама прихована: "+hiddenCount : "")
-                + (!watchTerms.isEmpty() ? " · збіги "+matchesCount : "")
+                + (!watchTerms.isEmpty() ? " · збіги "+matchesCount+" · нові "+recentMatches : "")
+                + (ecoMode ? " · економія ресурсів" : "")
                 + (!fav && onlyWatch ? " · моніторинг" : "")
-                + (autoTranslate ? "\nПереклад UA · "+translationCount+"/"+TRANSLATION_LIMIT
+                + (autoTranslate && ecoMode ? "\nАвтопереклад призупинено в режимі економії" : "")
+                + (autoTranslate && !ecoMode ? "\nПереклад UA · "+translationCount+"/"+TRANSLATION_LIMIT
                     + (translationNotice.isEmpty() ? "" : " · "+translationNotice)
                     + (translationCount>=TRANSLATION_LIMIT ? " · ліміт сеансу" : "") : "");
         status.setText(channels.size() + " каналів · " + displayed.size() + " дописів" + (totalQueued > 0 ? " · опрацьовано " + (totalQueued - pending.size()) + "/" + totalQueued : "") + (protectedSkipped > 0 ? " · захищені " + protectedSkipped : "") + (failures > 0 ? " · помилки: " + failures : "")
@@ -955,7 +983,8 @@ public final class KvartaFeedActivity extends BaseFragment {
     }
     private boolean eligibleReader(FeedIndex.Post p) {
         TLRPC.Chat chat=joinedChannel(p.channelId);
-        return chat!=null && !chat.noforwards && !p.protectedContent && !bookmarkPlaceholders.contains(p.key());
+        FeedIndex.Post current=index.get(p.key());
+        return chat!=null && !chat.noforwards && !p.protectedContent && (current==null||!current.protectedContent) && !bookmarkPlaceholders.contains(p.key());
     }
     private void shareText(Context ctx,String title,String value) {
         Intent intent=new Intent(Intent.ACTION_SEND); intent.setType("text/plain");
@@ -966,28 +995,142 @@ public final class KvartaFeedActivity extends BaseFragment {
     private String postDate(FeedIndex.Post p) {
         return new SimpleDateFormat("dd.MM.yyyy HH:mm",new Locale("uk","UA")).format(new Date(p.date*1000L));
     }
+    private long unixNow() {return System.currentTimeMillis()/1000L;}
+    private void loadArchive() {
+        archive.clear();
+        if(archiveFile==null)return;
+        try(InputStream in=archiveFile.openRead();ByteArrayOutputStream out=new ByteArrayOutputStream()) {
+            byte[] buf=new byte[4096];int n;
+            while((n=in.read(buf))!=-1){if(out.size()+n>ARCHIVE_MAX_BYTES)throw new java.io.IOException("Archive too large");out.write(buf,0,n);}
+            JSONArray rows=new JSONArray(new String(out.toByteArray(),StandardCharsets.UTF_8));
+            for(int i=0;i<rows.length() && archive.size()<FeedIndex.ARCHIVE_LIMIT;i++)try {
+                JSONObject row=rows.getJSONObject(i);
+                FeedIndex.Post p=new FeedIndex.Post(row.getLong("channel_id"),row.getInt("message_id"),row.getInt("date"),
+                    "",row.getString("text"),false);
+                FeedIndex.Archived a=new FeedIndex.Archived(p,row.getLong("saved_at"));
+                if(a.validAt(unixNow()))archive.put(p.key(),a);
+            }catch(Exception ignored){}
+            if(archive.size()!=rows.length())persistArchive();
+        } catch(java.io.FileNotFoundException ignored) {} catch(Exception ignored) {
+            // Do not overwrite a corrupt/unreadable store automatically.
+            archive.clear();
+        }
+    }
+    private boolean persistArchive() {
+        if(archiveFile==null)return false;
+        FileOutputStream stream=null;
+        try {
+            JSONArray rows=new JSONArray();
+            for(FeedIndex.Archived a:archive.values()) {
+                FeedIndex.Post p=a.post;
+                rows.put(new JSONObject().put("channel_id",p.channelId).put("message_id",p.id).put("date",p.date)
+                    .put("saved_at",a.savedAt).put("text",p.text));
+            }
+            byte[] raw=rows.toString().getBytes(StandardCharsets.UTF_8);
+            if(raw.length>ARCHIVE_MAX_BYTES)return false;
+            stream=archiveFile.startWrite();stream.write(raw);archiveFile.finishWrite(stream);return true;
+        }catch(Exception e){if(stream!=null)archiveFile.failWrite(stream);return false;}
+    }
+    private void purgeArchive() {
+        if(archive.isEmpty())return;
+        boolean changed=archive.values().removeIf(a->{
+            TLRPC.Chat chat=getMessagesController().getChat(a.post.channelId);
+            FeedIndex.Post live=index.get(a.post.key());
+            return !a.validAt(unixNow()) || (chat!=null&&(!ChatObject.isInChat(chat)||chat.noforwards))
+                    || (live!=null&&live.protectedContent);
+        });
+        if(changed)persistArchive();
+    }
+    private boolean archiveAvailable(FeedIndex.Archived a) {
+        TLRPC.Chat chat=joinedChannel(a.post.channelId);
+        FeedIndex.Post current=index.get(a.post.key());
+        return a.validAt(unixNow())&&chat!=null&&!chat.noforwards&&(current==null||!current.protectedContent);
+    }
+    private void archivePost(Context ctx,FeedIndex.Post p,TextView state) {
+        if(!eligibleReader(p)||!FeedIndex.archiveEligible(p))return;
+        purgeArchive();
+        if(!archive.containsKey(p.key())&&archive.size()>=FeedIndex.ARCHIVE_LIMIT){state.setText("Архів заповнений: 100 дописів. Видаліть непотрібний.");return;}
+        FeedIndex.Archived old=archive.put(p.key(),new FeedIndex.Archived(p,unixNow()));
+        if(!persistArchive()){if(old==null)archive.remove(p.key());else archive.put(p.key(),old);state.setText("Не вдалося зберегти офлайн");}
+        else state.setText("Збережено локальний уривок на 30 днів");
+    }
+    private void showArchive(Context ctx) {
+        purgeArchive();
+        List<FeedIndex.Archived> available=new ArrayList<>();
+        for(FeedIndex.Archived a:archive.values())if(archiveAvailable(a))available.add(a);
+        available.sort((a,b)->FeedIndex.ORDER.compare(a.post,b.post));
+        String[] names=new String[available.size()];
+        for(int i=0;i<names.length;i++){
+            FeedIndex.Post p=available.get(i).post;TLRPC.Chat c=joinedChannel(p.channelId);
+            names[i]=(c==null?"Канал":c.title)+" · "+postDate(p)+"\n"+FeedIndex.excerpt(p.text,85);
+        }
+        AlertDialog.Builder builder=dialogBuilder(ctx).setTitle("Офлайн-архів · "+available.size()+"/"+archive.size())
+            .setPositiveButton("Закрити",null).setNeutralButton("Очистити",(d,w)->dialogBuilder(ctx).setTitle("Видалити всі локальні уривки?")
+                .setMessage("Оригінали Telegram не змінюються.").setNegativeButton("Скасувати",null).setPositiveButton("Видалити",(a,b)->{
+                    archive.clear();archiveFile.delete();showArchive(ctx);
+                }).show());
+        if(names.length==0)builder.setMessage("Немає доступних офлайн-уривків. Збережіть допис у режимі читання.");
+        else builder.setItems(names,(d,i)->openArchiveItem(ctx,available.get(i)));
+        builder.show();
+    }
+    private void openArchiveItem(Context ctx,FeedIndex.Archived a) {
+        if(!archiveAvailable(a)){showArchive(ctx);return;}
+        TLRPC.Chat chat=joinedChannel(a.post.channelId);
+        FeedIndex.Post p=new FeedIndex.Post(a.post.channelId,a.post.id,a.post.date,chat.title,a.post.text,false);
+        dialogBuilder(ctx).setTitle(chat.title).setMessage("Офлайн-уривок · "+postDate(p)+"\nМоже бути застарілим.\n\n"+p.text)
+            .setNegativeButton("Назад",(d,w)->showArchive(ctx))
+            .setNeutralButton("Видалити",(d,w)->{FeedIndex.Archived removed=archive.remove(p.key());if(!persistArchive()&&removed!=null)archive.put(p.key(),removed);showArchive(ctx);})
+            .setPositiveButton("Оригінал",(d,w)->openOriginal(p)).show();
+    }
     private void openIntelligence(Context ctx) {
         resetReadGesture();
-        String[] actions={"Огляд поточної стрічки","Джерела та моніторинг","KVARTA News · барометри","Локальний ШІ · порт"};
+        String[] actions={"Огляд поточної стрічки","Огляд за 24 години","Огляд за 7 днів","Джерела та моніторинг",
+            "Офлайн-архів","Експорт Research Intelligence (JSON)","KVARTA News · барометри","Локальний ШІ · порт"};
         dialogBuilder(ctx).setTitle("KVARTA Intelligence Centre").setItems(actions,(d,i)->{
-            if(i==0) showDigest(ctx,false);
-            else if(i==1) showDigest(ctx,true);
-            else if(i==2) {
+            if(i==0) showDigest(ctx,false,0);
+            else if(i==1) showDigest(ctx,false,86400);
+            else if(i==2) showDigest(ctx,false,7L*86400);
+            else if(i==3)showDigest(ctx,true,0);
+            else if(i==4)showArchive(ctx);
+            else if(i==5)exportResearch(ctx);
+            else if(i==6) {
                 try { ctx.startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse("https://kvartanews.uk/"))); }
                 catch(Exception e) { Toast.makeText(ctx,"Не знайдено браузера",Toast.LENGTH_SHORT).show(); }
             } else editAiPort(ctx);
         }).show();
     }
-    private void showDigest(Context ctx, boolean sourcesOnly) {
+    private List<FeedIndex.Post> researchSelection(long period) {
         List<FeedIndex.Post> eligible=new ArrayList<>();
-        for(FeedIndex.Post p:displayed) if(eligibleReader(p)) eligible.add(p);
+        long now=unixNow();
+        for(FeedIndex.Post p:displayed) if(eligibleReader(p)&&FeedIndex.inPeriod(p,now,period)) eligible.add(p);
         eligible.sort(FeedIndex.ORDER);
-        eligible=FeedIndex.deduplicate(eligible,Collections.emptySet());
+        return FeedIndex.deduplicate(eligible,Collections.emptySet());
+    }
+    private void exportResearch(Context ctx) {
+        List<FeedIndex.Post> selected=researchSelection(0);
+        List<FeedIndex.Post> snapshot=new ArrayList<>(selected.subList(0,Math.min(50,selected.size())));
+        dialogBuilder(ctx).setTitle("Експорт Research Intelligence")
+            .setMessage("Передати до системного меню JSON зі "+snapshot.size()+" уривками поточної вибірки? Оберіть отримувача самостійно. Дані не публікуються автоматично.")
+            .setNegativeButton("Скасувати",null).setPositiveButton("Експорт",(d,w)->{
+                try {
+                    JSONObject root=new JSONObject().put("schema","kvarta.research.capture.v1").put("generated_at_unix",unixNow())
+                            .put("scope","current_filtered_preview").put("complete",false);
+                    JSONArray signals=new JSONArray();
+                    for(FeedIndex.Post p:snapshot)if(eligibleReader(p))signals.put(new JSONObject()
+                        .put("channel_id",Long.toString(p.channelId)).put("message_id",p.id).put("published_at_unix",p.date)
+                        .put("channel_title",p.channel).put("excerpt",FeedIndex.excerpt(p.text,500)).put("watch_match",FeedIndex.keywordMatch(p,watchTerms))
+                        .put("verification","unverified_source_excerpt"));
+                    root.put("signals",signals);shareText(ctx,"KVARTA Research Intelligence JSON",root.toString(2));
+                }catch(Exception e){Toast.makeText(ctx,"Не вдалося сформувати JSON",Toast.LENGTH_SHORT).show();}
+            }).show();
+    }
+    private void showDigest(Context ctx, boolean sourcesOnly,long period) {
+        List<FeedIndex.Post> eligible=researchSelection(period);
         Map<Long,Integer> counts=new LinkedHashMap<>(); Map<Long,String> titles=new HashMap<>();
         int matches=0;
         for(FeedIndex.Post p:eligible) {counts.put(p.channelId,counts.getOrDefault(p.channelId,0)+1);titles.put(p.channelId,p.channel);if(FeedIndex.keywordMatch(p,watchTerms))matches++;}
-        StringBuilder report=new StringBuilder("Локальний огляд вибірки · ").append(eligible.size()).append(" дописів · ")
-                .append(counts.size()).append(" джерел · ").append(matches).append(" збігів моніторингу.\nНе є повним оглядом усіх каналів або ШІ-аналізом.\n");
+        StringBuilder report=new StringBuilder("Локальний огляд вибірки · ").append(period==86400?"24 години · ":period==7L*86400?"7 днів · ":"")
+                .append(eligible.size()).append(" дописів · ").append(counts.size()).append(" джерел · ").append(matches).append(" збігів моніторингу.\nНе є повним оглядом усіх каналів або ШІ-аналізом.\n");
         if(sourcesOnly) {
             for(Map.Entry<Long,Integer> entry:counts.entrySet()) report.append("\n").append(titles.get(entry.getKey())).append(" — ").append(entry.getValue());
         } else {
@@ -1093,6 +1236,7 @@ public final class KvartaFeedActivity extends BaseFragment {
         TextView stop=menuLink(ctx,body,"Зупинити озвучування");
         TextView ai=menuLink(ctx,body,"Коротке резюме · локальний ШІ");
         TextView export=menuLink(ctx,body,"Експорт цього допису");
+        TextView saveOffline=menuLink(ctx,body,"Зберегти офлайн");
         AlertDialog dialog=dialogBuilder(ctx).setTitle("Режим читання").setView(scroll).setNegativeButton("Закрити",null)
                 .setPositiveButton("Оригінал",(d,w)->openOriginal(p)).create();
         speak.setOnClickListener(v->{if(eligibleReader(p))speakReader(ctx,tr!=null?tr:p.text,new Locale("uk","UA"),state);});
@@ -1100,6 +1244,9 @@ public final class KvartaFeedActivity extends BaseFragment {
         ai.setOnClickListener(v->{if(eligibleReader(p))dialogBuilder(ctx).setTitle("Локальний ШІ")
                 .setMessage("Надіслати текст цього допису лише локальному llama-server на телефоні для резюме? Результат може бути помилковим.")
                 .setNegativeButton("Скасувати",null).setPositiveButton("Резюме",(d,w)->localSummary(p,state,generation)).show();});
+        saveOffline.setOnClickListener(v->{if(eligibleReader(p)&&FeedIndex.archiveEligible(p))dialogBuilder(ctx).setTitle("Зберегти офлайн?")
+                .setMessage("Зберегти текст уривка у приватному локальному архіві на 30 днів? Без резервного копіювання та автоматичної синхронізації.")
+                .setNegativeButton("Скасувати",null).setPositiveButton("Зберегти",(d,w)->archivePost(ctx,p,state)).show();});
         export.setOnClickListener(v->{if(eligibleReader(p))shareText(ctx,p.channel,p.channel+" · "+postDate(p)+"\n\n"+p.text);});
         dialog.setOnDismissListener(d->{readerGeneration++;stopReaderTts();closeLocalAi();});
         dialog.show();
@@ -1136,12 +1283,12 @@ public final class KvartaFeedActivity extends BaseFragment {
     @Override public void onResume() {
         super.onResume(); resumed = true;
         handler.removeCallbacks(translationTick);
-        if(autoTranslate) handler.postDelayed(translationTick,700);
+        if(autoTranslate && !ecoMode) handler.postDelayed(translationTick,700);
         if (adapter != null) {
             render();
             if (!initialized || scanningDialogs) { handler.postDelayed(() -> { if (resumed) { initialized = true; startRefresh(); } }, 700); }
             else if (!pending.isEmpty()) scheduleContinuation(700);
-            handler.removeCallbacks(autoRefresh); handler.postDelayed(autoRefresh, AUTO_MS);
+            handler.removeCallbacks(autoRefresh); handler.postDelayed(autoRefresh, refreshInterval());
             handler.removeCallbacks(checkReadState); handler.post(checkReadState);
         }
     }
@@ -1212,7 +1359,7 @@ public final class KvartaFeedActivity extends BaseFragment {
             }
             preview.clearImage(); preview.setVisibility(View.GONE);
             MediaPreview m = c == null || c.noforwards || p.protectedContent || bookmarkPlaceholders.contains(p.key()) ? null : media.get(p.key());
-            if (!dense && m != null && m.location != null) {
+            if (!dense && !ecoMode && m != null && m.location != null) {
                 preview.getImageReceiver().setCurrentAccount(getCurrentAccount());
                 preview.setImage(m.location, "320_140", (android.graphics.drawable.Drawable)null, m.parent);
                 preview.setVisibility(View.VISIBLE);
