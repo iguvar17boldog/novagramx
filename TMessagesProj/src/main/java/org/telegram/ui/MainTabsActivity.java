@@ -96,10 +96,13 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
     private static final int INDEX_SETTINGS = 2;
     private static final int INDEX_CALLS = 3;
     private static final int INDEX_PROFILE = 4;
+    private static final int INDEX_KVARTA = 5;
 
     private int indexToPosition(int index) {
         // return index > 2 ? index - 1 : index;
-        if (index == INDEX_CHATS) {
+        if (index == INDEX_KVARTA) {
+            return -1; // full-screen destination, not a cached swipe page
+        } else if (index == INDEX_CHATS) {
             return MainTabsHelper.getChatsPosition();
         } else if (index == INDEX_CONTACTS) {
             return MainTabsHelper.isContactsTabHidden() ? -1 : MainTabsHelper.getContactsPosition();
@@ -271,7 +274,8 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         final boolean compact = MainTabsHelper.isMainTabsHideTitleStyle();
         final int mainTabsMargin = MainTabsHelper.getMainTabsMargin();
         final boolean hideContacts = MainTabsHelper.isContactsTabHidden();
-        final int tabsViewWidth = MainTabsHelper.getTabsViewWidth();
+        final int tabsViewWidth = Math.min(MainTabsHelper.getTabsViewWidth() + 80,
+                (int)(AndroidUtilities.displaySize.x / AndroidUtilities.density));
 
         tabsView = new MainTabsLayout(context);
         tabsView.setClipChildren(false);
@@ -279,12 +283,15 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         final int paddingV = dp(mainTabsMargin + 4);
         tabsView.setPadding(paddingH, paddingV, paddingH, paddingV);
 
-        tabs = new GlassTabView[5];
+        tabs = new GlassTabView[6];
         tabs[INDEX_CHATS] = GlassTabView.createMainTab(context, resourceProvider, GlassTabView.TabAnimation.CHATS, R.string.MainTabsChats);
         tabs[INDEX_CONTACTS] = GlassTabView.createMainTab(context, resourceProvider, GlassTabView.TabAnimation.CONTACTS, R.string.MainTabsContacts);
         tabs[INDEX_SETTINGS] = GlassTabView.createMainTab(context, resourceProvider, GlassTabView.TabAnimation.SETTINGS, R.string.Settings);
         tabs[INDEX_CALLS] = GlassTabView.createMainTab(context, resourceProvider, GlassTabView.TabAnimation.CALLS, R.string.MainTabsCalls);
         tabs[INDEX_PROFILE] = GlassTabView.createAvatar(context, resourceProvider, currentAccount, R.string.MainTabsProfile);
+        tabs[INDEX_KVARTA] = GlassTabView.createMainTab(context, resourceProvider, GlassTabView.TabAnimation.CHECKLIST, R.string.MainTabsChats);
+        tabs[INDEX_KVARTA].setText("Стрічка");
+        tabs[INDEX_KVARTA].setContentDescription("KVARTA Feed");
         for (GlassTabView tab : tabs) {
             tab.setMainTabsCompact(compact);
         }
@@ -295,6 +302,13 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
             final int position = indexToPosition(index);
             tabs[index].setOnLongClickListener(v -> processLongClick(v, tabIndex));
             tabs[index].setOnClickListener(v -> {
+                if (tabIndex == INDEX_KVARTA) {
+                    if (viewPager.isManualScrolling() || viewPager.isTouch()) return;
+                    tw.nekomimi.nekogram.kvarta.KvartaFeedActivity feed = new tw.nekomimi.nekogram.kvarta.KvartaFeedActivity();
+                    feed.setCurrentAccount(currentAccount);
+                    presentFragment(feed);
+                    return;
+                }
                 if (position < 0) {
                     return;
                 }
@@ -653,7 +667,7 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
     public void setGestureSelectedOverride(float animatedPosition, boolean allow) {
         for (int index = 0; index < tabs.length; index++) {
             final int position = indexToPosition(index);
-            final float visibility = Math.max(0, 1f - Math.abs(position - animatedPosition));
+            final float visibility = position < 0 ? 0f : Math.max(0, 1f - Math.abs(position - animatedPosition));
             tabs[index].setGestureSelectedOverride(visibility, allow);
         }
         tabsView.invalidate();

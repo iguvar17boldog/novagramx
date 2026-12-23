@@ -21,15 +21,45 @@ import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.ChatActivity;
-import java.text.DateFormat;
+import java.text.SimpleDateFormat;
+import android.content.res.ColorStateList;
+import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.ColorDrawable;
+import android.view.Gravity;
+import org.telegram.messenger.FileLoader;
+import org.telegram.messenger.ImageLocation;
+import org.telegram.ui.Components.AvatarDrawable;
+import org.telegram.ui.Components.BackupImageView;
 import java.util.*;
 
 /** User-opened channel previews, not Telegram Premium News or an AI ingestion system. */
 public final class KvartaFeedActivity extends BaseFragment {
-    private static final int BATCH = 25, PER_CHANNEL = 5, PAGE_CAP = 6;
+    private static final int BATCH = 25, PER_CHANNEL = 10, PAGE_CAP = 6;
     private static final long STEP_MS = 850, TIMEOUT_MS = 25000;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final FeedIndex index = new FeedIndex();
+    private static final long AUTO_MS = 180000;
+    private final Map<Long,Integer> olderOffsets = new HashMap<>();
+    private final Map<String,MediaPreview> media = new HashMap<>();
+    private boolean older, resumed, initialized;
+    private long lastRefresh;
+    private final Runnable autoRefresh = new Runnable() {
+        @Override public void run() {
+            if (!resumed || destroyed) return;
+            if (!active && pending.isEmpty() && SystemClock.elapsedRealtime() >= cooldownUntil
+                    && SystemClock.elapsedRealtime() - lastRefresh >= AUTO_MS) startRefresh();
+            handler.postDelayed(this, AUTO_MS);
+        }
+    };
+    private static final class MediaPreview {
+        final ImageLocation location;
+        final Object parent;
+        final boolean video;
+        MediaPreview(ImageLocation location, Object parent, boolean video) {
+            this.location = location; this.parent = parent; this.video = video;
+        }
+    }
     private final List<Long> pending = new ArrayList<>();
     private final Set<Long> channels = new LinkedHashSet<>();
     private final List<MessagesController.DialogFilter> filters = new ArrayList<>();
@@ -49,19 +79,21 @@ public final class KvartaFeedActivity extends BaseFragment {
     private boolean valid(int token) { return !destroyed && active && token == generation && getUserConfig().isClientActivated(); }
 
     @Override public View createView(Context context) {
-        actionBar.setTitle("KVARTA Feed R0.2");
+        actionBar.setTitle("KVARTA Feed R0.3");
         actionBar.setBackButtonImage(R.drawable.ic_ab_back);
         actionBar.setActionBarMenuOnItemClick(new ActionBar.ActionBarMenuOnItemClick() {
             @Override public void onItemClick(int id) { if (id == -1) finishFragment(); }
         });
         LinearLayout root = new LinearLayout(context);
         root.setOrientation(LinearLayout.VERTICAL);
+        root.setFocusableInTouchMode(true);
         root.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite));
         LinearLayout controls = new LinearLayout(context);
         controls.setOrientation(LinearLayout.VERTICAL);
         controls.setPadding(dp(12), dp(6), dp(12), dp(4));
         root.addView(controls, new LinearLayout.LayoutParams(-1, -2));
         folder = new Spinner(context);
+        folder.setBackgroundTintList(ColorStateList.valueOf(accent()));
         folder.setContentDescription("Папка каналів");
         controls.addView(folder, new LinearLayout.LayoutParams(-1, -2));
         search = new EditText(context);
@@ -69,21 +101,30 @@ public final class KvartaFeedActivity extends BaseFragment {
         search.setHint("Пошук за каналом або текстом");
         search.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText));
         search.setHintTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText));
+        search.setBackgroundTintList(ColorStateList.valueOf(accent()));
+        search.setTextSize(15);
         controls.addView(search, new LinearLayout.LayoutParams(-1, -2));
         unread = new CheckBox(context);
         unread.setText("Лише непрочитані");
-        unread.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText));
+        unread.setTextColor(foreground());
+        unread.setButtonTintList(ColorStateList.valueOf(accent()));
+        unread.setTextSize(14);
         controls.addView(unread);
         LinearLayout buttons = new LinearLayout(context);
         refresh = new Button(context); refresh.setText("Оновити");
-        more = new Button(context); more.setText("Ще канали");
-        buttons.addView(refresh, new LinearLayout.LayoutParams(0, -2, 1f));
-        buttons.addView(more, new LinearLayout.LayoutParams(0, -2, 1f));
+        more = new Button(context); more.setText("Старіші");
+        styleButton(refresh); styleButton(more);
+        refresh.setAllCaps(false); more.setAllCaps(false);
+        buttons.addView(refresh, new LinearLayout.LayoutParams(0, dp(44), 1f));
+        LinearLayout.LayoutParams moreParams = new LinearLayout.LayoutParams(0, dp(44), 1f);
+        moreParams.leftMargin = dp(8);
+        buttons.addView(more, moreParams);
         controls.addView(buttons);
         status = new TextView(context); status.setTextSize(12);
         status.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText));
         controls.addView(status, new LinearLayout.LayoutParams(-1, -2));
         list = new ListView(context);
+        list.setDivider(new ColorDrawable(Theme.getColor(Theme.key_divider)));
         list.setDividerHeight(dp(1));
         adapter = new FeedAdapter(context);
         list.setAdapter(adapter);
@@ -102,13 +143,28 @@ public final class KvartaFeedActivity extends BaseFragment {
             public void onNothingSelected(AdapterView<?> p) {}
         });
         refresh.setOnClickListener(v -> startRefresh());
-        more.setOnClickListener(v -> startBatch());
+        more.setOnClickListener(v -> { if (!pending.isEmpty()) startBatch(); else startOlder(); });
         fragmentView = root;
         populateFilters(context);
         seedKnownChannels();
-        notice = "Попередній перегляд кешу. Натисніть Оновити для синхронізації.";
+        notice = "Попередній перегляд кешу";
         render();
         return fragmentView;
+    }
+    private int foreground() { return Theme.getColor(Theme.key_windowBackgroundWhiteBlackText); }
+    private int accent() { return Theme.getColor(Theme.key_windowBackgroundWhiteBlueText); }
+    private int muted() { return Theme.getColor(Theme.key_windowBackgroundWhiteGrayText); }
+    private GradientDrawable rounded(int color) {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(color); d.setCornerRadius(dp(8)); return d;
+    }
+    private void styleButton(Button b) {
+        b.setTextColor(foreground()); b.setTextSize(14);
+        int bg = Theme.getColor(Theme.key_windowBackgroundWhite);
+        int tint = foreground();
+        int blended = Color.rgb((Color.red(bg)*9+Color.red(tint))/10,
+                (Color.green(bg)*9+Color.green(tint))/10, (Color.blue(bg)*9+Color.blue(tint))/10);
+        b.setBackground(rounded(blended));
     }
     private void populateFilters(Context ctx) {
         filters.clear();
@@ -118,8 +174,20 @@ public final class KvartaFeedActivity extends BaseFragment {
             if (f.id == 0 || f.locked || f.name == null || f.name.trim().isEmpty()) continue;
             filters.add(f); names.add(f.name);
         }
-        ArrayAdapter<String> a = new ArrayAdapter<>(ctx, android.R.layout.simple_spinner_item, names);
+        ArrayAdapter<String> a = new ArrayAdapter<String>(ctx, android.R.layout.simple_spinner_item, names) {
+            @Override public View getView(int position, View convert, ViewGroup parent) {
+                TextView t = (TextView) super.getView(position, convert, parent);
+                t.setTextColor(foreground()); t.setTextSize(15); t.setPadding(dp(4),dp(8),dp(4),dp(8));
+                return t;
+            }
+            @Override public View getDropDownView(int position, View convert, ViewGroup parent) {
+                TextView t = (TextView) super.getDropDownView(position, convert, parent);
+                t.setTextColor(foreground());
+                t.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite)); return t;
+            }
+        };
         a.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        folder.setPopupBackgroundDrawable(new ColorDrawable(Theme.getColor(Theme.key_windowBackgroundWhite)));
         folder.setAdapter(a);
     }
     private TLRPC.Chat joinedChannel(long id) {
@@ -134,7 +202,23 @@ public final class KvartaFeedActivity extends BaseFragment {
         String content = restricted ? "" : message.message;
         if (!restricted && (content == null || content.trim().isEmpty())) content = "Медіапублікація — відкрити оригінал";
         if (content != null && content.length() > 1200) content = content.substring(0, 1200) + "…";
-        return new FeedIndex.Post(c.id, message.id, message.date, c.title, content, restricted);
+        FeedIndex.Post p = new FeedIndex.Post(c.id, message.id, message.date, c.title, content, restricted);
+        media.remove(p.key());
+        if (!restricted && message.media != null && !message.media.spoiler && message.media.ttl_seconds == 0
+                && (message.media instanceof TLRPC.TL_messageMediaPhoto || message.media instanceof TLRPC.TL_messageMediaDocument)) {
+            MessageObject nativeMessage = new MessageObject(getCurrentAccount(), message, false, false);
+            if (nativeMessage.hasMediaSpoilers()) return p;
+            TLRPC.Photo photo = MessageObject.getPhoto(message);
+            TLRPC.Document document = MessageObject.getDocument(message);
+            if (photo != null && photo.sizes != null) {
+                TLRPC.PhotoSize size = FileLoader.getClosestPhotoSizeWithSize(photo.sizes, 320);
+                if (size != null) media.put(p.key(), new MediaPreview(ImageLocation.getForPhoto(size, photo), nativeMessage, false));
+            } else if (MessageObject.isVideoMessage(message) && document != null && document.thumbs != null) {
+                TLRPC.PhotoSize size = FileLoader.getClosestPhotoSizeWithSize(document.thumbs, 320);
+                if (size != null) media.put(p.key(), new MediaPreview(ImageLocation.getForDocument(size, document), nativeMessage, true));
+            }
+        }
+        return p;
     }
     private void seedKnownChannels() {
         channels.clear();
@@ -147,17 +231,18 @@ public final class KvartaFeedActivity extends BaseFragment {
             // Native cached dialog message only; never read private or secret chat history.
             ArrayList<MessageObject> cached = getMessagesController().dialogMessage.get(d.id);
             if (cached != null) for (MessageObject m : cached) {
-                FeedIndex.Post p = m == null ? null : post(c, m.messageOwner);
-                if (p != null) index.upsert(p);
+                FeedIndex.Post p = m == null || m.messageOwner == null || index.contains(c.id + ":" + m.messageOwner.id) ? null : post(c, m.messageOwner);
+                if (p != null && !index.contains(p.key())) index.upsert(p);
             }
         }
         index.retainChannels(channels);
+        olderOffsets.keySet().retainAll(channels);
     }
     private void startRefresh() {
         if (active || destroyed || !getUserConfig().isClientActivated()) return;
         if (SystemClock.elapsedRealtime() < cooldownUntil) { notice = "Пауза після FLOOD_WAIT; повторіть пізніше."; render(); return; }
         active = true; generation++; partial = false; scanned = failures = folderPage = protectedSkipped = 0;
-        pending.clear(); index.clear();
+        pending.clear(); older = false; lastRefresh = SystemClock.elapsedRealtime();
         seedKnownChannels();
         notice = "Оновлення списку каналів…";
         render();
@@ -198,6 +283,13 @@ public final class KvartaFeedActivity extends BaseFragment {
         batchRemaining = BATCH;
         nextHistory(token);
     }
+    private void startOlder() {
+        if (active || destroyed || !getUserConfig().isClientActivated() || SystemClock.elapsedRealtime() < cooldownUntil) return;
+        older = true; pending.clear();
+        for (long id : channels) if (olderOffsets.getOrDefault(id, 0) > 0) pending.add(id);
+        if (pending.isEmpty()) { notice = "Старіших дописів немає"; render(); return; }
+        startBatch();
+    }
     private void startBatch() {
         if (active || destroyed || pending.isEmpty() || !getUserConfig().isClientActivated()) return;
         if (SystemClock.elapsedRealtime() < cooldownUntil) { notice = "Пауза після FLOOD_WAIT; повторіть пізніше."; render(); return; }
@@ -213,12 +305,13 @@ public final class KvartaFeedActivity extends BaseFragment {
         final long channelId = pending.remove(0);
         final TLRPC.Chat c = joinedChannel(channelId);
         batchRemaining--;
-        if (c == null) { index.replaceChannel(channelId, Collections.emptyList()); failures++; handler.postDelayed(() -> nextHistory(token), STEP_MS); return; }
-        if (c.noforwards) { protectedSkipped++; handler.postDelayed(() -> nextHistory(token), STEP_MS); return; }
+        if (c == null) { olderOffsets.remove(channelId); index.replaceChannel(channelId, Collections.emptyList()); failures++; handler.postDelayed(() -> nextHistory(token), STEP_MS); return; }
+        if (c.noforwards) { protectedSkipped++; olderOffsets.remove(channelId); index.replaceChannel(channelId, Collections.emptyList()); handler.postDelayed(() -> nextHistory(token), STEP_MS); return; }
         notice = "Завантаження: " + c.title;
         render();
         TLRPC.TL_messages_getHistory req = new TLRPC.TL_messages_getHistory();
         req.peer = MessagesController.getInputPeer(c); req.limit = PER_CHANNEL;
+        req.offset_id = older ? olderOffsets.getOrDefault(channelId, 0) : 0;
         final int[] requestToken = new int[1];
         requestToken[0] = getConnectionsManager().sendRequest(req, (response, error) -> handler.post(() -> {
             if (!valid(token) || activeRequest != requestToken[0]) return;
@@ -233,6 +326,7 @@ public final class KvartaFeedActivity extends BaseFragment {
                     pending.add(0, channelId); active = false; notice = "Telegram призупинив запити. Повторіть після паузи."; render(); return;
                 }
                 if (err.contains("CHANNEL_PRIVATE") || err.contains("CHANNEL_INVALID")) {
+                    olderOffsets.remove(channelId);
                     index.replaceChannel(channelId, Collections.emptyList());
                 }
             } else if (response instanceof TLRPC.messages_Messages) {
@@ -244,7 +338,21 @@ public final class KvartaFeedActivity extends BaseFragment {
                         FeedIndex.Post p = post(latestChannel, m);
                         if (p != null) fresh.add(p);
                     }
-                    index.replaceChannel(channelId, fresh); scanned++;
+                    int minId = Integer.MAX_VALUE;
+                    for (TLRPC.Message m : result.messages) if (m.id > 0) minId = Math.min(minId, m.id);
+                    if (older) {
+                        if (minId < req.offset_id && result.messages.size() >= PER_CHANNEL)
+                            olderOffsets.put(channelId, minId);
+                        else olderOffsets.put(channelId, 0);
+                        index.mergeChannel(channelId, fresh);
+                    } else {
+                        if (!olderOffsets.containsKey(channelId))
+                            olderOffsets.put(channelId, result.messages.size() < PER_CHANNEL || minId == Integer.MAX_VALUE ? 0 : minId);
+                        if (result.messages.size() < PER_CHANNEL) {
+                            index.replaceChannel(channelId, fresh); olderOffsets.put(channelId, 0);
+                        } else index.refreshChannel(channelId, fresh, minId);
+                    }
+                    scanned++;
                 } else index.replaceChannel(channelId, Collections.emptyList());
             } else failures++;
             render(); handler.postDelayed(() -> nextHistory(token), STEP_MS);
@@ -259,7 +367,16 @@ public final class KvartaFeedActivity extends BaseFragment {
     }
     private void render() {
         if (adapter == null || destroyed) return;
+        int first = list.getFirstVisiblePosition();
+        String anchor = first > 0 && first < displayed.size() ? displayed.get(first).key() : null;
+        int top = list.getChildCount() > 0 ? list.getChildAt(0).getTop() : 0;
         displayed.clear();
+        Set<String> retained = new HashSet<>();
+        for (FeedIndex.Post p : index.sorted()) {
+            TLRPC.Chat c = joinedChannel(p.channelId);
+            if (!p.protectedContent && c != null && !c.noforwards) retained.add(p.key());
+        }
+        media.keySet().retainAll(retained);
         int selected = folder.getSelectedItemPosition() - 1;
         MessagesController.DialogFilter filter = selected >= 0 && selected < filters.size() ? filters.get(selected) : null;
         String query = search.getText().toString();
@@ -275,10 +392,19 @@ public final class KvartaFeedActivity extends BaseFragment {
             if (FeedIndex.matches(visible, query)) displayed.add(visible);
         }
         adapter.notifyDataSetChanged();
+        if (anchor != null) {
+            for (int i = 0; i < displayed.size(); i++) if (anchor.equals(displayed.get(i).key())) {
+                list.setSelectionFromTop(i, top); break;
+            }
+        }
         refresh.setEnabled(!active);
-        more.setEnabled(!active && !pending.isEmpty());
-        status.setText("Канали: " + channels.size() + " · історії: " + scanned + " · залишилось: " + pending.size()
-            + " · захищені: " + protectedSkipped + " · дописи: " + displayed.size() + (failures > 0 ? " · помилки: " + failures : "")
+        boolean hasOlder = false;
+        for (int cursor : olderOffsets.values()) if (cursor > 0) { hasOlder = true; break; }
+        more.setText(!pending.isEmpty() ? "Ще канали" : "Старіші");
+        more.setEnabled(!active && (!pending.isEmpty() || (hasOlder && index.sorted().size() < FeedIndex.MAX_POSTS)));
+        more.setAlpha(more.isEnabled() ? 1f : .5f);
+        refresh.setAlpha(refresh.isEnabled() ? 1f : .5f);
+        status.setText(channels.size() + " каналів · " + displayed.size() + " дописів" + (pending.size() > 0 ? " · ще " + pending.size() : "") + (protectedSkipped > 0 ? " · захищені " + protectedSkipped : "") + (failures > 0 ? " · помилки: " + failures : "")
             + (partial ? "\nСписок каналів може бути неповним — повторіть оновлення." : "") + "\n" + notice);
     }
     private void openOriginal(FeedIndex.Post p) {
@@ -294,11 +420,20 @@ public final class KvartaFeedActivity extends BaseFragment {
     }
     @Override public void onPause() {
         super.onPause();
-        if (active) { stop(); notice = "Завантаження зупинено. Натисніть Оновити."; }
+        resumed = false;
+        handler.removeCallbacks(autoRefresh);
+        if (active) { stop(); pending.clear(); notice = "Завантаження призупинено"; }
     }
-    @Override public void onResume() { super.onResume(); if (adapter != null) render(); }
+    @Override public void onResume() {
+        super.onResume(); resumed = true;
+        if (adapter != null) {
+            render();
+            if (!initialized) { initialized = true; handler.postDelayed(() -> { if (resumed) startRefresh(); }, 700); }
+            handler.removeCallbacks(autoRefresh); handler.postDelayed(autoRefresh, AUTO_MS);
+        }
+    }
     @Override public void onFragmentDestroy() {
-        destroyed = true; stop(); index.clear(); displayed.clear(); pending.clear(); channels.clear();
+        destroyed = true; stop(); index.clear(); displayed.clear(); pending.clear(); channels.clear(); media.clear(); olderOffsets.clear();
         super.onFragmentDestroy();
     }
     private class FeedAdapter extends BaseAdapter {
@@ -312,18 +447,45 @@ public final class KvartaFeedActivity extends BaseFragment {
             if (convert instanceof LinearLayout) row = (LinearLayout) convert;
             else {
                 row = new LinearLayout(ctx); row.setOrientation(LinearLayout.VERTICAL);
-                row.setPadding(dp(14), dp(12), dp(14), dp(12));
-                TextView heading = new TextView(ctx); heading.setTextSize(14); heading.setTypeface(null, android.graphics.Typeface.BOLD);
-                TextView body = new TextView(ctx); body.setTextSize(16); body.setPadding(0, dp(5), 0, 0);
-                row.addView(heading); row.addView(body);
+                row.setPadding(dp(14), dp(10), dp(14), dp(10));
+                LinearLayout header = new LinearLayout(ctx); header.setGravity(Gravity.CENTER_VERTICAL);
+                BackupImageView avatar = new BackupImageView(ctx); avatar.setRoundRadius(dp(16));
+                header.addView(avatar, new LinearLayout.LayoutParams(dp(32), dp(32)));
+                TextView heading = new TextView(ctx); heading.setTextSize(13);
+                heading.setTypeface(null, android.graphics.Typeface.BOLD);
+                LinearLayout.LayoutParams hp = new LinearLayout.LayoutParams(0, -2, 1f); hp.leftMargin = dp(8);
+                header.addView(heading, hp);
+                TextView body = new TextView(ctx); body.setTextSize(15); body.setPadding(0, dp(6), 0, 0);
+                BackupImageView preview = new BackupImageView(ctx); preview.setRoundRadius(dp(8));
+                preview.setContentDescription("Медіа — відкрийте оригінал");
+                LinearLayout.LayoutParams mp = new LinearLayout.LayoutParams(-1, dp(140)); mp.topMargin = dp(8);
+                row.addView(header); row.addView(body); row.addView(preview, mp);
             }
             FeedIndex.Post p = displayed.get(i);
-            TextView heading = (TextView) row.getChildAt(0), body = (TextView) row.getChildAt(1);
-            heading.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText));
-            body.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText));
-            String date = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(new Date(p.date * 1000L));
-            heading.setText(p.channel + " · " + date);
-            body.setText(p.protectedContent ? "Захищений допис — відкрити в каналі" : p.text);
+            LinearLayout header = (LinearLayout)row.getChildAt(0);
+            BackupImageView avatar = (BackupImageView)header.getChildAt(0), preview = (BackupImageView) row.getChildAt(2);
+            TextView heading = (TextView)header.getChildAt(1), body = (TextView)row.getChildAt(1);
+            heading.setTextColor(accent()); body.setTextColor(foreground());
+            String date = new SimpleDateFormat("dd.MM · HH:mm", new Locale("uk","UA")).format(new Date(p.date * 1000L));
+            TLRPC.Dialog dialog = getMessagesController().getDialog(-p.channelId);
+            boolean isUnread = dialog != null && p.id > dialog.read_inbox_max_id;
+            heading.setText((isUnread ? "● " : "") + p.channel + " · " + date);
+            TLRPC.Chat c = joinedChannel(p.channelId);
+            avatar.clearImage();
+            if (c != null) {
+                AvatarDrawable initials = new AvatarDrawable(); initials.setInfo(getCurrentAccount(), c);
+                avatar.getImageReceiver().setCurrentAccount(getCurrentAccount()); avatar.setForUserOrChat(c, initials);
+            }
+            preview.clearImage(); preview.setVisibility(View.GONE);
+            MediaPreview m = c == null || c.noforwards || p.protectedContent ? null : media.get(p.key());
+            if (m != null && m.location != null) {
+                preview.getImageReceiver().setCurrentAccount(getCurrentAccount());
+                preview.setImage(m.location, "320_140", (android.graphics.drawable.Drawable)null, m.parent);
+                preview.setVisibility(View.VISIBLE);
+                preview.setContentDescription(m.video ? "Відео — відкрийте оригінал" : "Фото — відкрийте оригінал");
+            }
+            body.setText(p.protectedContent ? "Захищений допис — відкрити в каналі" :
+                    (m != null && m.video ? "▶ Відео\n" : "") + p.text);
             return row;
         }
     }

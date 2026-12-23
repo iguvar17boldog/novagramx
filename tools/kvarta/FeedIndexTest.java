@@ -25,12 +25,19 @@ public class FeedIndexTest {
         try { index.replaceChannel(1, Arrays.asList(p(2,1,2,"wrong"))); throw new AssertionError("cross-channel row accepted"); }
         catch (IllegalArgumentException expected) {}
         check(index.sorted().size() == 2, "failed replacement is atomic");
+        index.mergeChannel(1, Arrays.asList(p(1, 1, 50, "older"),p(1, 10, 140,"edit")));
+        check(index.contains("1:1") && index.sorted().size() == 3, "older page merged without duplicates");
+        index.refreshChannel(1, Arrays.asList(p(1, 11, 150, "latest")), 10);
+        check(index.contains("1:1") && !index.contains("1:10") && index.contains("1:11"), "latest window replaces deleted rows and keeps older page");
+        try { index.mergeChannel(1, Arrays.asList(p(2, 10, 140,"wrong"))); throw new AssertionError("wrong channel"); }
+        catch (IllegalArgumentException expected) {}
+        check(index.sorted().size() == 3, "invalid older page atomic");
         index.retainChannels(Collections.singleton(2L));
         check(index.sorted().size() == 1 && index.sorted().get(0).channelId == 2, "unsubscribe removal");
         for (int i=1; i<=FeedIndex.MAX_POSTS+5; i++) index.upsert(p(2,i,i,"cap"));
         check(index.sorted().size() == FeedIndex.MAX_POSTS, "memory bound");
         check(index.sorted().get(0).id == FeedIndex.MAX_POSTS+5, "newest retained");
         index.clear(); check(index.sorted().isEmpty(), "clear on close");
-        System.out.println("KVARTA FeedIndex: 13 assertions passed");
+        System.out.println("KVARTA FeedIndex: R0.3 assertions passed");
     }
 }

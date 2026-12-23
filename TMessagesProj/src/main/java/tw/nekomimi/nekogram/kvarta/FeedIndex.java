@@ -24,6 +24,7 @@ public final class FeedIndex {
             .thenComparing(Comparator.comparingLong((Post p) -> p.channelId).reversed())
             .thenComparing(Comparator.comparingInt((Post p) -> p.id).reversed());
     private final Map<String, Post> posts = new HashMap<>();
+    public boolean contains(String key) { return posts.containsKey(key); }
     public void clear() { posts.clear(); }
     public void upsert(Post post) { posts.put(post.key(), post); trim(); }
     public void replaceChannel(long channel, Collection<Post> fresh) {
@@ -32,6 +33,18 @@ public final class FeedIndex {
         posts.values().removeIf(p -> p.channelId == channel);
         for (Post p : checked) posts.put(p.key(), p);
         trim();
+    }
+    public void mergeChannel(long channel, Collection<Post> fresh) {
+        List<Post> checked = new ArrayList<>(fresh);
+        for (Post p : checked) if (p.channelId != channel) throw new IllegalArgumentException("Account/channel mismatch");
+        for (Post p : checked) posts.put(p.key(), p);
+        trim();
+    }
+    public void refreshChannel(long channel, Collection<Post> fresh, int oldestId) {
+        List<Post> checked = new ArrayList<>(fresh);
+        for (Post p : checked) if (p.channelId != channel) throw new IllegalArgumentException("Account/channel mismatch");
+        posts.values().removeIf(p -> p.channelId == channel && (oldestId == Integer.MAX_VALUE || p.id >= oldestId));
+        mergeChannel(channel, checked);
     }
     public void retainChannels(Set<Long> channels) { posts.values().removeIf(p -> !channels.contains(p.channelId)); }
     private void trim() {
