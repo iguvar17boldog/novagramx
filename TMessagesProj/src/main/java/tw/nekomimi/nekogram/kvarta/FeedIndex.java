@@ -57,6 +57,22 @@ public final class FeedIndex {
         r.sort(ORDER);
         return r;
     }
+    /** Native read watermark plus the last known fully read dialog top. */
+    public static int readMax(int dialogMax, int liveMax, int unreadCount, int topMessage) {
+        int max = Math.max(dialogMax, liveMax);
+        return unreadCount == 0 ? Math.max(max, topMessage) : max;
+    }
+    /** Keep the in-flight head; prioritize the selected folder for remaining requests. */
+    public static void prioritize(List<Long> pending, boolean inFlight, Set<Long> preferred) {
+        if (pending.size() < 2) return;
+        pending.subList(inFlight ? 1 : 0, pending.size()).sort(
+                Comparator.comparingInt(id -> preferred.contains(id) ? 0 : 1));
+    }
+    public static int refreshCursor(Integer previousCursor, int previousNewest, int pageOldest, boolean fullPage) {
+        if (!fullPage || pageOldest == Integer.MAX_VALUE) return 0;
+        if (previousCursor == null || (previousNewest > 0 && pageOldest > previousNewest)) return pageOldest;
+        return previousCursor;
+    }
     public static boolean matches(Post p, String query) {
         String q = query == null ? "" : query.trim().toLowerCase(Locale.ROOT);
         return q.isEmpty() || p.channel.toLowerCase(Locale.ROOT).contains(q)

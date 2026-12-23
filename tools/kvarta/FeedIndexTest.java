@@ -38,6 +38,17 @@ public class FeedIndexTest {
         check(index.sorted().size() == FeedIndex.MAX_POSTS, "memory bound");
         check(index.sorted().get(0).id == FeedIndex.MAX_POSTS+5, "newest retained");
         index.clear(); check(index.sorted().isEmpty(), "clear on close");
-        System.out.println("KVARTA FeedIndex: R0.3 assertions passed");
+        check(FeedIndex.readMax(10, 20, 3, 30) == 20, "live read watermark supersedes stale dialog");
+        check(FeedIndex.readMax(10, 12, 0, 30) == 30, "fully read dialog top not marked unread");
+        check(FeedIndex.readMax(10, 12, 3, 30) == 12, "unread top is not hidden");
+        List<Long> queue = new ArrayList<>();
+        for (long i=1; i<=75; i++) queue.add(i);
+        FeedIndex.prioritize(queue, true, new HashSet<>(Arrays.asList(70L,71L)));
+        check(queue.get(0)==1L && queue.get(1)==70L && queue.get(2)==71L, "in-flight head preserved; folder prioritized");
+        check(new HashSet<>(queue).size()==75, "no pending channels lost on reorder");
+        check(FeedIndex.refreshCursor(20, 50, 60, true)==60, "gap reopens older cursor");
+        check(FeedIndex.refreshCursor(20, 50, 45, true)==20, "overlapping refresh preserves cursor");
+        check(FeedIndex.refreshCursor(20, 50, 45, false)==0, "short page exhausted");
+        System.out.println("KVARTA FeedIndex: R0.4 assertions passed");
     }
 }
