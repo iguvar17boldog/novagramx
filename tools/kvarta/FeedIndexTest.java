@@ -39,7 +39,18 @@ public class FeedIndexTest {
         check(index.sorted().get(0).id == FeedIndex.MAX_POSTS+5, "newest retained");
         index.clear(); check(index.sorted().isEmpty(), "clear on close");
         check(FeedIndex.readMax(10, 20, 3, 30) == 20, "live read watermark supersedes stale dialog");
-        check(FeedIndex.readMax(10, 12, 0, 30) == 30, "fully read dialog top not marked unread");
+        check(FeedIndex.readMax(10, 12, 0, 30) == 12, "explicit watermark not overridden by stale zero unread count");
+        check(FeedIndex.readMax(0, 0, 0, 30) == 30, "fully read unknown watermark fallback");
+        check(!FeedIndex.isSufficientlyVisible(69,100,500) && FeedIndex.isSufficientlyVisible(70,100,500), "70 percent visibility threshold");
+        check(FeedIndex.isSufficientlyVisible(350,1000,500), "long post visibility relative to viewport");
+        List<FeedIndex.Post> visiblePosts = Arrays.asList(p(1,5,10,"old"), p(1,8,20,"new"), p(2,3,10,"other"),
+                new FeedIndex.Post(3,1,10,"protected","hidden",true));
+        Map<Long,FeedIndex.Post> reads = FeedIndex.readTargets(visiblePosts, new HashSet<>(Arrays.asList("1:5","1:8","2:3","3:1")));
+        check(reads.size()==2 && reads.get(1L).id==8 && reads.get(2L).id==3, "one highest visible watermark per channel; protected skipped");
+        check(FeedIndex.readTargets(visiblePosts, Collections.singleton("1:5")).get(1L).id==5, "nonvisible newer post not read");
+        check(FeedIndex.readCountDiff(visiblePosts,1,4,8,10)==2, "partial read counts channel-specific known messages");
+        check(FeedIndex.readCountDiff(visiblePosts,1,8,9,10)==1, "partial read never sends countDiff zero");
+        check(FeedIndex.readCountDiff(visiblePosts,1,4,8,8)==0, "known top clears dialog");
         check(FeedIndex.readMax(10, 12, 3, 30) == 12, "unread top is not hidden");
         List<Long> queue = new ArrayList<>();
         for (long i=1; i<=75; i++) queue.add(i);
@@ -49,6 +60,6 @@ public class FeedIndexTest {
         check(FeedIndex.refreshCursor(20, 50, 60, true)==60, "gap reopens older cursor");
         check(FeedIndex.refreshCursor(20, 50, 45, true)==20, "overlapping refresh preserves cursor");
         check(FeedIndex.refreshCursor(20, 50, 45, false)==0, "short page exhausted");
-        System.out.println("KVARTA FeedIndex: R0.4 assertions passed");
+        System.out.println("KVARTA FeedIndex: R0.5 assertions passed");
     }
 }

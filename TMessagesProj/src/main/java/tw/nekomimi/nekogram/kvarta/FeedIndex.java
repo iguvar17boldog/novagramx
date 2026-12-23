@@ -60,7 +60,29 @@ public final class FeedIndex {
     /** Native read watermark plus the last known fully read dialog top. */
     public static int readMax(int dialogMax, int liveMax, int unreadCount, int topMessage) {
         int max = Math.max(dialogMax, liveMax);
-        return unreadCount == 0 ? Math.max(max, topMessage) : max;
+        // A partial native read can briefly leave the cached unread count at zero.
+        // An explicit watermark always wins; infer a fully read top only if neither exists.
+        return max == 0 && unreadCount == 0 ? Math.max(0, topMessage) : max;
+    }
+    public static boolean isSufficientlyVisible(int pixels, int rowHeight, int viewportHeight) {
+        int possible = Math.min(rowHeight, viewportHeight);
+        return possible > 0 && pixels > 0 && (long)pixels * 100 >= (long)possible * 70;
+    }
+    /** At most one cumulative read watermark per channel, never for a protected post. */
+    public static Map<Long,Post> readTargets(Collection<Post> posts, Set<String> visible) {
+        Map<Long,Post> result = new LinkedHashMap<>();
+        for (Post p : posts) if (!p.protectedContent && visible.contains(p.key())) {
+            Post previous = result.get(p.channelId);
+            if (previous == null || p.id > previous.id) result.put(p.channelId, p);
+        }
+        return result;
+    }
+    /** Native countDiff=0 clears the entire dialog. Only use that at the known top. */
+    public static int readCountDiff(Collection<Post> posts, long channelId, int oldMax, int target, int top) {
+        if (top > 0 && target >= top) return 0;
+        int count = 0;
+        for (Post p : posts) if (p.channelId == channelId && p.id > oldMax && p.id <= target) count++;
+        return Math.max(1, count);
     }
     /** Keep the in-flight head; prioritize the selected folder for remaining requests. */
     public static void prioritize(List<Long> pending, boolean inFlight, Set<Long> preferred) {

@@ -33,11 +33,12 @@ import org.telegram.messenger.ImageLocation;
 import org.telegram.ui.Components.AvatarDrawable;
 import org.telegram.ui.Components.BackupImageView;
 import java.util.*;
+import tw.nekomimi.nekogram.NekoConfig;
 
 /** User-opened channel previews, not Telegram Premium News or an AI ingestion system. */
 public final class KvartaFeedActivity extends BaseFragment {
     private static final int BATCH = 25, PER_CHANNEL = 10, PAGE_CAP = 6;
-    private static final long STEP_MS = 850, TIMEOUT_MS = 25000;
+    private static final long STEP_MS = 850, TIMEOUT_MS = 25000, READ_DWELL_MS = 2500;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final FeedIndex index = new FeedIndex();
     private static final long AUTO_MS = 180000, BATCH_PAUSE_MS = 5000, NETWORK_RETRY_MS = 60000;
@@ -48,6 +49,12 @@ public final class KvartaFeedActivity extends BaseFragment {
     private final Map<Long,Integer> timeouts = new HashMap<>();
     private final Runnable continueQueue = this::continuePending;
     private final Map<Long,Integer> readSnapshot = new HashMap<>();
+    // One read pass per user scroll, never cascade through rows removed by the unread filter.
+    private boolean scrollGesture, initialReadArmed;
+    private int scrollState = AbsListView.OnScrollListener.SCROLL_STATE_IDLE;
+    private final Set<String> readCandidates = new LinkedHashSet<>();
+    private final Runnable captureInitialRead = this::captureReadCandidates;
+    private final Runnable finishReadDwell = this::confirmVisibleReads;
     private final Runnable checkReadState = new Runnable() {
         @Override public void run() {
             if (!resumed || destroyed) return;
@@ -98,7 +105,7 @@ public final class KvartaFeedActivity extends BaseFragment {
     private boolean valid(int token) { return !destroyed && active && token == generation && getUserConfig().isClientActivated(); }
 
     @Override public View createView(Context context) {
-        actionBar.setTitle("KVARTA Feed R0.4");
+        actionBar.setTitle("KVARTA Feed R0.5");
         actionBar.setBackButtonImage(R.drawable.ic_ab_back);
         actionBar.setActionBarMenuOnItemClick(new ActionBar.ActionBarMenuOnItemClick() {
             @Override public void onItemClick(int id) { if (id == -1) finishFragment(); }
@@ -155,6 +162,22 @@ public final class KvartaFeedActivity extends BaseFragment {
         swipe.setOnChildScrollUpCallback((layout, child) -> list.canScrollVertically(-1));
         swipe.setOnRefreshListener(this::requestRefresh);
         root.addView(swipe, new LinearLayout.LayoutParams(-1, 0, 1f));
+        list.setOnScrollListener(new AbsListView.OnScrollListener() {
+            @Override public void onScrollStateChanged(AbsListView view, int state) {
+                scrollState = state;
+                if (state == SCROLL_STATE_TOUCH_SCROLL) {
+                    scrollGesture = true;
+                    handler.removeCallbacks(captureInitialRead);
+                    initialReadArmed = true;
+                }
+                if (state != SCROLL_STATE_IDLE) cancelVisibleReads();
+                else if (scrollGesture) {
+                    scrollGesture = false;
+                    captureReadCandidates();
+                }
+            }
+            @Override public void onScroll(AbsListView view, int first, int count, int total) {}
+        });
         list.setOnItemClickListener((parent, view, position, id) -> {
             if (position >= 0 && position < displayed.size()) openOriginal(displayed.get(position));
         });
@@ -270,6 +293,66 @@ public final class KvartaFeedActivity extends BaseFragment {
         // Finish outstanding channels first rather than restarting at the first 25.
         if (active) { notice = "Оновлення вже виконується…"; render(); return; }
         if (!pending.isEmpty()) startBatch(); else startRefresh();
+    }
+    private boolean mayMarkRead() {
+        return resumed && !destroyed && getUserConfig().isClientActivated()
+                && NekoConfig.sendReadMessagePackets.Bool()
+                && !getMessagesController().ignoreSetOnline;
+    }
+    private void cancelVisibleReads() {
+        handler.removeCallbacks(finishReadDwell);
+        readCandidates.clear();
+    }
+    private Set<String> visibleReadKeys() {
+        Set<String> result = new LinkedHashSet<>();
+        if (list == null || !list.isShown() || !list.hasWindowFocus()
+                || list.getWindowVisibility() != View.VISIBLE || list.getHeight() <= 0) return result;
+        int viewportTop = list.getPaddingTop(), viewportBottom = list.getHeight() - list.getPaddingBottom();
+        int viewportHeight = viewportBottom - viewportTop;
+        if (viewportHeight <= 0) return result;
+        for (int i = 0; i < list.getChildCount(); i++) {
+            View child = list.getChildAt(i);
+            Object tag = child.getTag();
+            int pixels = Math.max(0, Math.min(child.getBottom(), viewportBottom)
+                    - Math.max(child.getTop(), viewportTop));
+            if (tag instanceof String && FeedIndex.isSufficientlyVisible(pixels, child.getHeight(), viewportHeight)) {
+                result.add((String)tag);
+            }
+        }
+        return result;
+    }
+    private void captureReadCandidates() {
+        cancelVisibleReads();
+        if (!mayMarkRead() || scrollState != AbsListView.OnScrollListener.SCROLL_STATE_IDLE) return;
+        readCandidates.addAll(visibleReadKeys());
+        if (!readCandidates.isEmpty()) handler.postDelayed(finishReadDwell, READ_DWELL_MS);
+    }
+    private void confirmVisibleReads() {
+        if (!mayMarkRead() || scrollState != AbsListView.OnScrollListener.SCROLL_STATE_IDLE) {
+            cancelVisibleReads(); return;
+        }
+        Set<String> visible = visibleReadKeys();
+        visible.retainAll(readCandidates);
+        cancelVisibleReads();
+        // Only messages still bound to visible rows after dwell qualify.
+        Map<Long,FeedIndex.Post> targets = FeedIndex.readTargets(displayed, visible);
+        boolean changed = false;
+        for (FeedIndex.Post p : targets.values()) changed |= markViewed(p);
+        if (changed) render();
+    }
+    private boolean markViewed(FeedIndex.Post p) {
+        if (!mayMarkRead() || p.protectedContent) return false;
+        TLRPC.Chat c = joinedChannel(p.channelId);
+        TLRPC.Dialog d = getMessagesController().getDialog(-p.channelId);
+        if (c == null || c.noforwards || d == null) return false;
+        int oldMax = readMax(p.channelId);
+        if (p.id <= oldMax) return false;
+        int countDiff = FeedIndex.readCountDiff(index.sorted(), p.channelId, oldMax, p.id, d.top_message);
+        // Native controller updates local watermark/storage/badges and sends channels.readHistory.
+        // Do not send MAX_VALUE or mark the whole dialog read for a partial history.
+        getMessagesController().markDialogAsRead(-p.channelId, p.id, p.id, p.date,
+                false, 0, countDiff, true, 0);
+        return true;
     }
     private int readMax(long channelId) {
         long dialogId = -channelId;
@@ -475,6 +558,10 @@ public final class KvartaFeedActivity extends BaseFragment {
             if (FeedIndex.matches(visible, query)) displayed.add(visible);
         }
         adapter.notifyDataSetChanged();
+        if (resumed && !initialReadArmed && !active && pending.isEmpty() && !displayed.isEmpty()) {
+            initialReadArmed = true;
+            handler.postDelayed(captureInitialRead, 350);
+        }
         if (anchor != null) {
             for (int i = 0; i < displayed.size(); i++) if (anchor.equals(displayed.get(i).key())) {
                 list.setSelectionFromTop(i, top); break;
@@ -489,12 +576,15 @@ public final class KvartaFeedActivity extends BaseFragment {
         more.setAlpha(more.isEnabled() ? 1f : .5f);
         refresh.setAlpha(refresh.isEnabled() ? 1f : .5f);
         status.setText(channels.size() + " каналів · " + displayed.size() + " дописів" + (totalQueued > 0 ? " · опрацьовано " + (totalQueued - pending.size()) + "/" + totalQueued : "") + (protectedSkipped > 0 ? " · захищені " + protectedSkipped : "") + (failures > 0 ? " · помилки: " + failures : "")
-            + (partial ? "\nСписок каналів може бути неповним — повторіть оновлення." : "") + "\n" + notice + (!active && pending.isEmpty() && displayed.isEmpty() && unread.isChecked() ? "\nНемає непрочитаних у завантаженій частині. Зніміть прапорець, щоб побачити всі." : ""));
+            + (partial ? "\nСписок каналів може бути неповним — повторіть оновлення." : "") + "\n" + notice + (!NekoConfig.sendReadMessagePackets.Bool() || getMessagesController().ignoreSetOnline ? "\nАвтоматичне читання призупинено: режим приватності." : "") + (!active && pending.isEmpty() && displayed.isEmpty() && unread.isChecked() ? "\nНемає непрочитаних у завантаженій частині. Зніміть прапорець, щоб побачити всі." : ""));
     }
     private void openOriginal(FeedIndex.Post p) {
         if (joinedChannel(p.channelId) == null) { notice = "Канал більше недоступний."; render(); return; }
         Bundle args = new Bundle(); args.putLong("chat_id", p.channelId); args.putInt("message_id", p.id);
         if (getMessagesController().checkCanOpenChat(args, this)) {
+            cancelVisibleReads();
+            handler.removeCallbacks(captureInitialRead);
+            markViewed(p);
             ChatActivity chat = new ChatActivity(args); chat.setCurrentAccount(getCurrentAccount()); presentFragment(chat);
         }
     }
@@ -505,6 +595,10 @@ public final class KvartaFeedActivity extends BaseFragment {
     @Override public void onPause() {
         super.onPause();
         resumed = false;
+        scrollGesture = false;
+        scrollState = AbsListView.OnScrollListener.SCROLL_STATE_IDLE;
+        cancelVisibleReads();
+        handler.removeCallbacks(captureInitialRead);
         handler.removeCallbacks(autoRefresh);
         handler.removeCallbacks(checkReadState);
         handler.removeCallbacks(continueQueue);
@@ -551,6 +645,7 @@ public final class KvartaFeedActivity extends BaseFragment {
                 row.addView(header); row.addView(body); row.addView(preview, mp);
             }
             FeedIndex.Post p = displayed.get(i);
+            row.setTag(p.key());
             LinearLayout header = (LinearLayout)row.getChildAt(0);
             BackupImageView avatar = (BackupImageView)header.getChildAt(0), preview = (BackupImageView) row.getChildAt(2);
             TextView heading = (TextView)header.getChildAt(1), body = (TextView)row.getChildAt(1);
