@@ -350,8 +350,7 @@ public class NekoSettingsActivity extends BaseNekoSettingsActivity {
             presentFragment(new NekoTranslatorSettingsActivity());
         } else if (position == kvartaUpdatesRow) {
             if (getParentActivity() != null) {
-                org.telegram.messenger.browser.Browser.openUrl(getParentActivity(),
-                        tw.nekomimi.nekogram.helpers.remote.UpdateHelper.KVARTA_RELEASES);
+                tw.nekomimi.nekogram.kvarta.KvartaUpdateManager.open(getParentActivity());
             }
         } else if (position == kvartaFeedRow) {
             tw.nekomimi.nekogram.kvarta.KvartaFeedActivity feed = new tw.nekomimi.nekogram.kvarta.KvartaFeedActivity();

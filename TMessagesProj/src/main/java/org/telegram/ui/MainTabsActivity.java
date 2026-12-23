@@ -297,6 +297,7 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
     @Override
     public void onResume() {
         super.onResume();
+        tw.nekomimi.nekogram.kvarta.KvartaUpdateManager.foreground(getParentActivity());
         blur3_updateColors();
         checkContactsTabBadge();
         checkUnreadCount(true);

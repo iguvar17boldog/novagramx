@@ -2,13 +2,13 @@ name: Staging build
 on:
   push:
     branches:
-      - kvarta/research-r1.1-rc1
+      - kvarta/research-r1.2-rc1
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   build:
-    if: github.repository == 'iguvar17boldog/novagramx' && github.ref == 'refs/heads/kvarta/research-r1.1-rc1'
+    if: github.repository == 'iguvar17boldog/novagramx' && github.ref == 'refs/heads/kvarta/research-r1.2-rc1'
     runs-on: ubuntu-latest
     env:
       NATIVE_TARGET: arm64-v8a
@@ -26,11 +26,13 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-      - name: Test KVARTA feed index
+      - name: Test KVARTA regression suite
         run: |
           mkdir -p "$RUNNER_TEMP/kvarta-feed-test"
-          javac -d "$RUNNER_TEMP/kvarta-feed-test" TMessagesProj/src/main/java/tw/nekomimi/nekogram/kvarta/FeedIndex.java tools/kvarta/FeedIndexTest.java
+          javac -d "$RUNNER_TEMP/kvarta-feed-test" TMessagesProj/src/main/java/tw/nekomimi/nekogram/kvarta/{FeedIndex,ReleasePolicy,IntelligenceIndex,ResourcePolicy}.java tools/kvarta/{FeedIndexTest,R12Test}.java
           java -cp "$RUNNER_TEMP/kvarta-feed-test" tw.nekomimi.nekogram.kvarta.FeedIndexTest
+          java -cp "$RUNNER_TEMP/kvarta-feed-test" tw.nekomimi.nekogram.kvarta.R12Test
+          python3 -m unittest discover -s tools/kvarta -p "test_research_import.py"
       - uses: hendrikmuhs/ccache-action@v1.2.23
         with:
           append-timestamp: false
@@ -73,7 +75,7 @@ jobs:
           test "${#certs[@]}" -eq 1
           test "${certs[0],,}" = "$EXPECTED_CERT"
           "$sdk/aapt" dump badging "$apk" > "$RUNNER_TEMP/badging.txt"
-          grep -F "package: name='nu.gpu.nagram' versionCode='1261' versionName='12.9.2-KVARTA-R1.1-RC1" "$RUNNER_TEMP/badging.txt"
+          grep -F "package: name='nu.gpu.nagram' versionCode='1262' versionName='12.9.2-KVARTA-R1.2-RC1" "$RUNNER_TEMP/badging.txt"
           grep -F "native-code: 'arm64-v8a'" "$RUNNER_TEMP/badging.txt"
           mkdir -p "$RUNNER_TEMP/kvarta-artifact"
           cp "$apk" "$RUNNER_TEMP/kvarta-artifact/"
