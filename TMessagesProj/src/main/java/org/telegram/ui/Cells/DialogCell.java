@@ -848,7 +848,7 @@ public class DialogCell extends BaseCell implements StoriesListPlaceProvider.Ava
     }
 
     private void checkTtl() {
-        showTtl = ttlPeriod > 0 && !hasCall && !isOnline() && !(checkBox != null && checkBox.isChecked()) && !storyParams.drawnLive  && AndroidUtil.getOnlineColor(user, resourcesProvider) == 0;
+        showTtl = ttlPeriod > 0 && !hasCall && !isOnline() && !(checkBox != null && checkBox.isChecked()) && !storyParams.drawnLive  && AndroidUtil.getOnlineColor(user, currentAccount) == 0;
         ttlProgress = showTtl ? 1.0f : 0.0f;
     }
 
@@ -5120,7 +5120,7 @@ public class DialogCell extends BaseCell implements StoriesListPlaceProvider.Ava
             return false;
         }
         if (isDialogCell && currentDialogFolderId == 0 && !stars) {
-            showTtl = ttlPeriod > 0 && !isOnline() && !hasCall && !storyParams.drawnLive && AndroidUtil.getOnlineColor(user, resourcesProvider) == 0;
+            showTtl = ttlPeriod > 0 && !isOnline() && !hasCall && !storyParams.drawnLive && AndroidUtil.getOnlineColor(user, currentAccount) == 0;
             if (rightFragmentOpenedProgress != 1f && (showTtl || ttlProgress > 0)) {
                 if (timerDrawable == null || (timerDrawable.getTime() != ttlPeriod && ttlPeriod > 0)) {
                     timerDrawable = TimerDrawable.getTtlIconForDialogs(ttlPeriod);
@@ -5176,9 +5176,9 @@ public class DialogCell extends BaseCell implements StoriesListPlaceProvider.Ava
             if (user != null && !MessagesController.isSupportUser(user) && !user.bot) {
                 boolean isOnline = isOnline();
                 wasDrawnOnline = isOnline;
-                int onlineColor = Theme.getColor(Theme.key_chats_onlineCircle, resourcesProvider);
+                int onlineColor = NaConfig.INSTANCE.getShowOnlineStatus().Bool() ? tw.nekomimi.nekogram.kvarta.PresencePolicy.GREEN : Theme.getColor(Theme.key_chats_onlineCircle, resourcesProvider);
                 if (!isOnline) {
-                    int color = AndroidUtil.getOnlineColor(user, resourcesProvider);
+                    int color = AndroidUtil.getOnlineColor(user, currentAccount);
                     if (color != 0) {
                         onlineColor = color;
                         isOnline = true;

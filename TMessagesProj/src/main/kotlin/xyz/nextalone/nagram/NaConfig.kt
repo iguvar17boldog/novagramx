@@ -238,7 +238,7 @@ object NaConfig {
         addConfig(
             "ShowOnlineStatus",
             ConfigItem.configTypeBool,
-            false
+            true
         )
     val showFullAbout =
         addConfig(
