@@ -70,6 +70,38 @@ public final class FeedIndex {
     public static boolean isAdvertisement(Post p) {
         return !p.protectedContent && (AD_TAG.matcher(p.text).find() || AD_LABEL.matcher(p.text).find());
     }
+    /** Near-identical copies only: no semantic guesses, preserve numbers and wording. */
+    public static String normalizedDuplicateText(Post p) {
+        if (p.protectedContent || p.text.length() < 120 || p.text.endsWith("…")) return "";
+        return java.text.Normalizer.normalize(p.text, java.text.Normalizer.Form.NFC)
+                .replaceAll("[\\s\\p{Zs}]+", " ").trim().toLowerCase(Locale.ROOT);
+    }
+    /** Input order determines representative (priority sorting, if enabled, happens first). */
+    public static List<Post> deduplicate(Collection<Post> source, Set<String> preserved) {
+        Map<String,List<Post>> seen = new HashMap<>();
+        List<Post> result = new ArrayList<>();
+        for (Post p : source) {
+            String key = normalizedDuplicateText(p);
+            if (key.isEmpty() || preserved.contains(p.key())) { result.add(p); continue; }
+            List<Post> group = seen.computeIfAbsent(key, k -> new ArrayList<>());
+            boolean duplicate = false;
+            for (Post previous : group) {
+                if (previous.channelId != p.channelId && Math.abs((long)previous.date-p.date) <= 86400L) {
+                    duplicate = true; break;
+                }
+            }
+            if (!duplicate) { group.add(p); result.add(p); }
+        }
+        return result;
+    }
+    public static String excerpt(String value, int limit) {
+        if (value == null || limit <= 0) return "";
+        String compact = value.replaceAll("[\\s\\p{Zs}]+", " ").trim();
+        if (compact.length() <= limit) return compact;
+        int end=limit;
+        if(Character.isHighSurrogate(compact.charAt(end-1))) end--;
+        return compact.substring(0,end)+"…";
+    }
     public static Comparator<Post> priorityOrder(Set<Long> priority) {
         return Comparator.comparingInt((Post p) -> priority.contains(p.channelId) ? 0 : 1).thenComparing(ORDER);
     }

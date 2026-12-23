@@ -85,6 +85,17 @@ public class FeedIndexTest {
         check(!FeedIndex.isAdvertisement(p(1,1,1,"Реклама в економіці: аналіз ринку")), "ordinary news discussion stays");
         check(!FeedIndex.isAdvertisement(p(1,1,1,"#advertisingindustry #admin")), "longer words not matched");
         check(!FeedIndex.isAdvertisement(new FeedIndex.Post(1,1,1,"Protected","#реклама",true)), "protected ads not analyzed");
-        System.out.println("KVARTA FeedIndex: R0.7.1 assertions passed");
+        String longText = "Детальний огляд економічних показників і динаміки промисловості. "
+                + "Інфляція 10 відсотків, показники зайнятості 7 відсотків. За даними статистики.";
+        List<FeedIndex.Post> copies=Arrays.asList(p(1,1,100,longText),p(2,2,110,longText.toUpperCase(Locale.ROOT)),
+                p(3,3,120,longText.replace("10","11")),p(4,4,100000,longText));
+        List<FeedIndex.Post> clean=FeedIndex.deduplicate(copies,Collections.emptySet());
+        check(clean.size()==3 && clean.get(1).channelId==3 && clean.get(2).channelId==4,"exact cross-channel duplicates only; numbers and old reports kept");
+        check(FeedIndex.deduplicate(copies,Collections.singleton("2:2")).size()==4,"saved duplicates not hidden");
+        check(FeedIndex.deduplicate(Arrays.asList(p(1,1,10,"Тривога"),p(2,1,11,"Тривога")),Collections.emptySet()).size()==2,"short alerts never hidden");
+        check(FeedIndex.deduplicate(Arrays.asList(p(1,1,100,longText),p(1,2,110,longText)),Collections.emptySet()).size()==2,"same-channel repeated update kept");
+        check(FeedIndex.normalizedDuplicateText(new FeedIndex.Post(1,1,1,"Protected",longText,true)).isEmpty(),"protected excluded from dedup");
+        check(FeedIndex.excerpt("abcdef",3).equals("abc…"),"excerpt bounded");
+        System.out.println("KVARTA FeedIndex: R1.0 Alpha assertions passed");
     }
 }
