@@ -69,6 +69,15 @@ public class FeedIndexTest {
         check(FeedIndex.inTopic(0, Collections.emptySet(), 5L), "all topics unfiltered");
         check(!FeedIndex.inTopic(1, Collections.emptySet(), 5L), "empty topic does not leak other channels");
         check(FeedIndex.inTopic(1, Collections.singleton(5L), 5L) && !FeedIndex.inTopic(1, Collections.singleton(5L), 6L), "explicit membership");
-        System.out.println("KVARTA FeedIndex: R0.6 assertions passed");
+        Set<String> terms = FeedIndex.keywords(" НБУ, інфляція; NVIDIA\nНБУ, , ");
+        check(terms.size()==3 && terms.contains("нбу"), "literal keywords normalized and deduplicated");
+        check(FeedIndex.keywordMatch(p(1,1,1,"Рішення НБУ"),terms), "Ukrainian case-insensitive match");
+        check(!FeedIndex.keywordMatch(protectedPost,terms), "protected excluded from monitoring");
+        check(!FeedIndex.keywordMatch(p(1,1,1,"unrelated"),terms), "unrelated content not matched");
+        check(FeedIndex.keywords(null).isEmpty() && FeedIndex.keywords(" , ; ").isEmpty(), "empty input safe");
+        List<FeedIndex.Post> prioritized = new ArrayList<>(Arrays.asList(p(1,1,30,"a"),p(2,1,20,"b"),p(2,2,25,"c")));
+        prioritized.sort(FeedIndex.priorityOrder(Collections.singleton(2L)));
+        check(prioritized.get(0).id==2 && prioritized.get(0).channelId==2 && prioritized.get(2).channelId==1, "priority group chronological");
+        System.out.println("KVARTA FeedIndex: R0.7 assertions passed");
     }
 }

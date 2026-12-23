@@ -44,6 +44,25 @@ public final class FeedIndex {
     public static boolean inTopic(int topic, Set<Long> members, long channelId) {
         return topic == 0 || members.contains(channelId);
     }
+    /** User-defined literal phrases, not ML or an automatic judgement of news content. */
+    public static Set<String> keywords(String value) {
+        Set<String> result = new LinkedHashSet<>();
+        if (value == null) return result;
+        for (String part : value.split("[,;\\n]")) {
+            String term = part.trim().toLowerCase(Locale.ROOT);
+            if (!term.isEmpty() && term.length() <= 120 && result.size() < 100) result.add(term);
+        }
+        return result;
+    }
+    public static boolean keywordMatch(Post p, Set<String> terms) {
+        if (p.protectedContent) return false;
+        String text = p.text.toLowerCase(Locale.ROOT);
+        for (String term : terms) if (!term.isEmpty() && text.contains(term)) return true;
+        return false;
+    }
+    public static Comparator<Post> priorityOrder(Set<Long> priority) {
+        return Comparator.comparingInt((Post p) -> priority.contains(p.channelId) ? 0 : 1).thenComparing(ORDER);
+    }
     private final Map<String, Post> posts = new HashMap<>();
     public boolean contains(String key) { return posts.containsKey(key); }
     public void clear() { posts.clear(); }
