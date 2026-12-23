@@ -103,6 +103,10 @@ public final class FeedIndex {
     public static boolean sameOwner(int storedAccount,long storedUid,int account,long uid,boolean activated) {
         return activated && storedAccount>=0 && storedUid>0 && storedAccount==account && storedUid==uid;
     }
+    public static boolean validHaeKey(String value) {
+        // HAE generates 32 random bytes as a 64-character hexadecimal bearer token.
+        return value!=null && value.matches("[0-9a-fA-F]{64}");
+    }
     public static boolean archiveEligible(Post p) {
         return !p.protectedContent && !p.text.trim().isEmpty() && p.text.length()<=ARCHIVE_TEXT_LIMIT+1
                 && !p.text.equals("Медіапублікація — відкрити оригінал");

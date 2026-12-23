@@ -111,6 +111,11 @@ public class FeedIndexTest {
         check(!FeedIndex.sameOwner(0,999L,1,999L,true),"different account slot rejected");
         check(!FeedIndex.sameOwner(0,999L,0,999L,false),"logged out rejected");
         check(!FeedIndex.sameOwner(-1,0L,-1,0L,true),"uninitialized identity rejected");
-        System.out.println("KVARTA FeedIndex: R1.0 RC assertions passed");
+        String synthetic = new String(new char[64]).replace('\0','a');
+        check(FeedIndex.validHaeKey(synthetic),"64 hex synthetic key accepted");
+        check(!FeedIndex.validHaeKey(synthetic+"0")&&!FeedIndex.validHaeKey(synthetic.substring(1)),"wrong length rejected");
+        check(!FeedIndex.validHaeKey(synthetic.substring(1)+"g")&&!FeedIndex.validHaeKey(null),"nonhex and null rejected");
+        check(!FeedIndex.validHaeKey(synthetic+"\r\n"),"header injection rejected");
+        System.out.println("KVARTA FeedIndex: R1.0 RC2 assertions passed");
     }
 }
