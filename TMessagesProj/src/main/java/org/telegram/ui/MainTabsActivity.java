@@ -114,10 +114,22 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
     private static final int INDEX_CALLS = 3;
     private static final int INDEX_PROFILE = 4;
     private static final int INDEX_KVARTA = 5;
+    private static final int INDEX_HUB = 6;
+    private final android.os.Handler kvartaHubBadgeHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private int lastHubCount = -1;
+    private final Runnable kvartaHubBadge = new Runnable() {
+        @Override public void run() {
+            if (tabs != null && tabs.length > INDEX_HUB && tabs[INDEX_HUB] != null) {
+                int n = tw.nekomimi.nekogram.kvarta.hub.KvartaHubFragment.count();
+                if (n != lastHubCount) { lastHubCount = n; tabs[INDEX_HUB].setCounter(n == 0 ? null : String.valueOf(n), false, true); }
+            }
+            kvartaHubBadgeHandler.postDelayed(this, 2000);
+        }
+    };
 
     private int indexToPosition(int index) {
         // return index > 2 ? index - 1 : index;
-        if (index == INDEX_KVARTA) {
+        if (index == INDEX_KVARTA || index == INDEX_HUB) {
             return -1; // full-screen destination, not a cached swipe page
         } else if (index == INDEX_CHATS) {
             return MainTabsHelper.getChatsPosition();
@@ -303,6 +315,8 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         checkUnreadCount(true);
 
         showAccountChangeHint();
+        kvartaHubBadgeHandler.removeCallbacks(kvartaHubBadge);
+        kvartaHubBadgeHandler.post(kvartaHubBadge);
     }
 
     private void checkContactsTabBadge() {
@@ -322,6 +336,7 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
     @Override
     public void onPause() {
         super.onPause();
+        kvartaHubBadgeHandler.removeCallbacks(kvartaHubBadge);
         if (accountSwitchHint != null) {
             accountSwitchHint.hide();
         }
@@ -336,7 +351,7 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         final boolean compact = MainTabsHelper.isMainTabsHideTitleStyle();
         final int mainTabsMargin = MainTabsHelper.getMainTabsMargin();
         final boolean hideContacts = MainTabsHelper.isContactsTabHidden();
-        final int tabsViewWidth = Math.min(MainTabsHelper.getTabsViewWidth() + 80,
+        final int tabsViewWidth = Math.min(MainTabsHelper.getTabsViewWidth() + 150,
                 (int)(AndroidUtilities.displaySize.x / AndroidUtilities.density));
 
         tabsView = new MainTabsLayout(context, resourceProvider);
@@ -344,9 +359,10 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         final int paddingH = dp(mainTabsMargin + 4);
         final int paddingV = dp(mainTabsMargin + 4);
         tabsView.setPadding(paddingH, paddingV, paddingH, paddingV);
-        tabsView.setMaxWidth(dp(328 + DialogsActivity.MAIN_TABS_MARGIN * 2));
+        tabsView.setMaxWidth(dp(Math.min(400 + DialogsActivity.MAIN_TABS_MARGIN * 2, (int)(AndroidUtilities.displaySize.x / AndroidUtilities.density))));
 
-        tabs = new GlassTabView[6];
+        tabs = new GlassTabView[7];
+        lastHubCount = -1;
         tabs[INDEX_CHATS] = GlassTabView.createMainTab(context, resourceProvider, GlassTabView.TabAnimation.CHATS, R.string.MainTabsChats);
         tabs[INDEX_CONTACTS] = GlassTabView.createMainTab(context, resourceProvider, GlassTabView.TabAnimation.CONTACTS, R.string.MainTabsContacts);
         tabs[INDEX_SETTINGS] = GlassTabView.createMainTab(context, resourceProvider, GlassTabView.TabAnimation.SETTINGS, R.string.Settings);
@@ -355,6 +371,9 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         tabs[INDEX_KVARTA] = GlassTabView.createMainTab(context, resourceProvider, GlassTabView.TabAnimation.CHECKLIST, R.string.MainTabsChats);
         tabs[INDEX_KVARTA].setText("Стрічка");
         tabs[INDEX_KVARTA].setContentDescription("KVARTA Feed");
+        tabs[INDEX_HUB] = GlassTabView.createMainTab(context, resourceProvider, GlassTabView.TabAnimation.CHATS, R.string.MainTabsChats);
+        tabs[INDEX_HUB].setText("Hub");
+        tabs[INDEX_HUB].setContentDescription("KVARTA Hub — Viber та WhatsApp");
         for (GlassTabView tab : tabs) {
             tab.setMainTabsCompact(compact);
         }
@@ -371,6 +390,13 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
             final int position = indexToPosition(index);
             tabs[index].setOnLongClickListener(v -> processLongClick(v, tabIndex));
             tabs[index].setOnClickListener(v -> {
+                if (tabIndex == INDEX_HUB) {
+                    if (viewPager.isManualScrolling() || viewPager.isTouch()) return;
+                    tw.nekomimi.nekogram.kvarta.hub.KvartaHubFragment hub = new tw.nekomimi.nekogram.kvarta.hub.KvartaHubFragment();
+                    hub.setCurrentAccount(currentAccount);
+                    presentFragment(hub);
+                    return;
+                }
                 if (tabIndex == INDEX_KVARTA) {
                     if (viewPager.isManualScrolling() || viewPager.isTouch()) return;
                     tw.nekomimi.nekogram.kvarta.KvartaFeedActivity feed = new tw.nekomimi.nekogram.kvarta.KvartaFeedActivity();
@@ -1113,6 +1139,7 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
 
     @Override
     public void onFragmentDestroy() {
+        kvartaHubBadgeHandler.removeCallbacks(kvartaHubBadge);
         Bulletin.removeDelegate(this);
         Bulletin.removeDelegate(contentView);
 

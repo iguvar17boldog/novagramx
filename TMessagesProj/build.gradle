@@ -9,8 +9,8 @@ plugins {
 
 def buildTimestamp = System.getenv('BUILD_TIMESTAMP') ?: '0'
 def commitId = System.getenv('COMMIT_ID')
-def verName = "${APP_VERSION_NAME}-KVARTA-R1.2-RC2${commitId?.take(7) ? "-${commitId.take(7)}" : ''}"
-def verCode = 1263 // KVARTA R1.2 RC2, upstream NagramX 1260
+def verName = "${APP_VERSION_NAME}-KVARTA-R2.0-RC1${commitId?.take(7) ? "-${commitId.take(7)}" : ''}"
+def verCode = 1264 // KVARTA R2.0 RC1, upstream NagramX 1260
 
 def officialVer = APP_VERSION_NAME
 def officialCode = APP_VERSION_CODE

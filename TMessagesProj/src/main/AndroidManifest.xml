@@ -98,6 +98,9 @@
 
     <queries>
         <package android:name="com.google.android.apps.maps"/>
+        <package android:name="com.viber.voip"/>
+        <package android:name="com.whatsapp"/>
+        <package android:name="com.whatsapp.w4b"/>
         <intent>
             <action android:name="android.intent.action.VIEW"/>
             <data android:scheme="ton"/>
@@ -127,6 +130,15 @@
         android:enableOnBackInvokedCallback="true"
     >
         <!-- usesCleartextTraffic for browser supporting opening http:// links -->
+        <service
+            android:name="tw.nekomimi.nekogram.kvarta.hub.HubListener"
+            android:label="KVARTA Hub — Viber &amp; WhatsApp"
+            android:exported="false"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
 
         <activity-alias
             android:enabled="false"

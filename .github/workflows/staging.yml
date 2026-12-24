@@ -2,13 +2,13 @@ name: Staging build
 on:
   push:
     branches:
-      - kvarta/research-r1.2-rc2
+      - kvarta/research-r2.0-rc1-hub
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   build:
-    if: github.repository == 'iguvar17boldog/novagramx' && github.ref == 'refs/heads/kvarta/research-r1.2-rc2'
+    if: github.repository == 'iguvar17boldog/novagramx' && github.ref == 'refs/heads/kvarta/research-r2.0-rc1-hub'
     runs-on: ubuntu-latest
     env:
       NATIVE_TARGET: arm64-v8a
@@ -33,6 +33,8 @@ jobs:
           java -cp "$RUNNER_TEMP/kvarta-feed-test" tw.nekomimi.nekogram.kvarta.FeedIndexTest
           java -cp "$RUNNER_TEMP/kvarta-feed-test" tw.nekomimi.nekogram.kvarta.R12Test
           java -cp "$RUNNER_TEMP/kvarta-feed-test" tw.nekomimi.nekogram.kvarta.PresencePolicyTest
+          javac -d "$RUNNER_TEMP/kvarta-feed-test" TMessagesProj/src/main/java/tw/nekomimi/nekogram/kvarta/hub/HubIndex.java tools/kvarta/HubIndexTest.java
+          java -cp "$RUNNER_TEMP/kvarta-feed-test" tw.nekomimi.nekogram.kvarta.hub.HubIndexTest
           python3 -m unittest discover -s tools/kvarta -p "test_research_import.py"
       - uses: hendrikmuhs/ccache-action@v1.2.23
         with:
@@ -76,7 +78,7 @@ jobs:
           test "${#certs[@]}" -eq 1
           test "${certs[0],,}" = "$EXPECTED_CERT"
           "$sdk/aapt" dump badging "$apk" > "$RUNNER_TEMP/badging.txt"
-          grep -F "package: name='nu.gpu.nagram' versionCode='1263' versionName='12.9.2-KVARTA-R1.2-RC2" "$RUNNER_TEMP/badging.txt"
+          grep -F "package: name='nu.gpu.nagram' versionCode='1264' versionName='12.9.2-KVARTA-R2.0-RC1" "$RUNNER_TEMP/badging.txt"
           grep -F "native-code: 'arm64-v8a'" "$RUNNER_TEMP/badging.txt"
           mkdir -p "$RUNNER_TEMP/kvarta-artifact"
           cp "$apk" "$RUNNER_TEMP/kvarta-artifact/"
